@@ -95,6 +95,7 @@ header {
   font-size: 30px;
 }
 .project-name {
+  min-width: 0;
   border-left: 1px solid #3a3f48;
   padding-left: 23px;
   display: grid;
@@ -117,6 +118,13 @@ header {
   margin-left: auto;
   display: flex;
   gap: 9px;
+  flex-wrap: wrap;
+}
+.project-name strong,
+.stage-top > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .primary {
   background: #c6fa68;
@@ -131,11 +139,12 @@ header {
   padding-left: 20px;
 }
 .options {
-  height: 58px;
+  min-height: 58px;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 30px;
-  padding: 0 25px 0 88px;
+  padding: 8px 25px 8px 88px;
   border-bottom: 1px solid #30353f;
   flex-shrink: 0;
   background: #1a1e25;
@@ -197,6 +206,7 @@ header {
   font-size: 23px;
   padding: 0;
   color: #9ba3b3;
+  flex-shrink: 0;
 }
 .toolbar button.active {
   background: #c6fa68;
@@ -232,6 +242,7 @@ header {
   border-bottom: 1px solid #242a33;
 }
 .stage-top button {
+  flex-shrink: 0;
   border: 0;
   background: transparent;
   color: #b8c3af;
@@ -246,8 +257,10 @@ header {
   flex: 1;
   overflow: auto;
   display: grid;
-  place-items: center;
-  padding: 45px;
+  place-items: safe center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-height: 0;
+  padding: 16px;
   background-image: radial-gradient(#2c313a 0.8px, transparent 0.8px);
   background-size: 16px 16px;
 }
@@ -268,16 +281,28 @@ header {
     -9px 0;
   touch-action: none;
 }
+.crop-overlay {
+  grid-area: 1/1;
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+.crop-window {
+  position: absolute;
+  border: 1px dashed #fff;
+  box-shadow: 0 0 0 9999px #080b10a8;
+}
 .welcome {
   grid-area: 1/1;
-  z-index: 1;
+  z-index: 2;
   background: #1b2029f5;
   text-align: center;
   padding: 37px 45px;
   border-radius: 12px;
   border: 1px solid #3a424e;
   box-shadow: 0 20px 100px #0005;
-  width: 390px;
+  width: min(390px, 100%);
 }
 .welcome-mark {
   display: block;
@@ -426,6 +451,9 @@ aside {
   border-top: 1px solid #313744;
   padding: 20px 18px;
   font-size: 11px;
+}
+.crop-properties {
+  order: -1;
 }
 .properties > label {
   display: block;
@@ -578,6 +606,22 @@ footer [role="status"] {
   color: #a2adbd;
   margin: 20px 0;
 }
+.dimension-fields {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 10px;
+  align-items: center;
+}
+.dimension-fields label { margin: 0 0 12px; }
+.dimension-fields button {
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid #414a58;
+  border-radius: 6px;
+  background: #1b2028;
+  color: #a2adbd;
+}
+.dimension-fields button.active { color: #c6fa68; border-color: #c6fa68; }
 .fatal {
   max-width: 600px;
   margin: 100px auto;
@@ -627,23 +671,30 @@ footer [role="status"] {
     height: auto;
     flex-wrap: wrap;
   }
-  .options .eyebrow,
-  .color-label {
+  .options .eyebrow {
     display: none;
   }
   .workspace {
-    flex-wrap: wrap;
+    flex-direction: column;
   }
   .toolbar {
-    width: 48px;
+    width: 100%;
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 5px 8px;
+    gap: 3px;
   }
   .toolbar button {
-    width: 34px;
-    height: 34px;
+    width: 44px;
+    height: 44px;
+  }
+  .toolbar .divider {
+    display: none;
   }
   .stage {
-    height: 500px;
-    width: calc(100% - 48px);
+    height: clamp(310px, 58dvh, 550px);
+    width: 100%;
+    flex: none;
   }
   aside {
     width: 100%;
@@ -664,7 +715,7 @@ footer [role="status"] {
     padding: 15px;
   }
   .welcome {
-    width: 280px;
+    width: min(280px, 100%);
     padding: 20px;
   }
   .welcome h1 {
@@ -674,8 +725,7 @@ footer [role="status"] {
     font-size: 9px;
   }
   .canvas-scroll {
-    place-items: start;
-    padding: 20px;
+    padding: 12px;
   }
   .welcome {
     align-self: center;
@@ -688,17 +738,84 @@ footer [role="status"] {
     display: none;
   }
 }
-.preset-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
-.preset-buttons button { padding: 8px; font-size: 12px; }
-.properties p { font-size: 12px; color: #a4abb8; }
-.account { display: flex; align-items: center; gap: 8px; }
-.account-email { max-width: 140px; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
-.account-dialog { background: #191e27; color: #e9edf3; border: 1px solid #46505e; border-radius: 14px; width: min(480px, calc(100vw - 32px)); padding: 24px; margin: auto; }
-.account-dialog::backdrop { background: #080b12cc; }
-.account-dialog h2 { font-size: 22px; margin: 0; }
-.account-dialog p { color: #b7bfcc; line-height: 1.5; }
-.account-dialog form { display: grid; gap: 16px; }
-.account-dialog label { display: grid; gap: 8px; }
-.account-dialog input { width: 100%; padding: 12px; box-sizing: border-box; }
-.account-dialog .error { color: #ffaaa0; }
-.account-email { white-space: nowrap; flex-shrink: 0; }
+@media (max-width: 420px) {
+  .header-actions {
+    justify-content: flex-start;
+  }
+  .header-actions button {
+    padding-inline: 8px;
+  }
+  .account-email {
+    max-width: 96px;
+  }
+  .primary span {
+    padding-left: 4px;
+  }
+}
+.preset-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.preset-buttons button {
+  padding: 8px;
+  font-size: 12px;
+}
+.properties p {
+  font-size: 12px;
+  color: #a4abb8;
+}
+.filter-actions button {
+  flex: 1 1 42%;
+}
+.account {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.account-email {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.account-dialog {
+  background: #191e27;
+  color: #e9edf3;
+  border: 1px solid #46505e;
+  border-radius: 14px;
+  width: min(480px, calc(100vw - 32px));
+  padding: 24px;
+  margin: auto;
+}
+.account-dialog::backdrop {
+  background: #080b12cc;
+}
+.account-dialog h2 {
+  font-size: 22px;
+  margin: 0;
+}
+.account-dialog p {
+  color: #b7bfcc;
+  line-height: 1.5;
+}
+.account-dialog form {
+  display: grid;
+  gap: 16px;
+}
+.account-dialog label {
+  display: grid;
+  gap: 8px;
+}
+.account-dialog input {
+  width: 100%;
+  padding: 12px;
+  box-sizing: border-box;
+}
+.account-dialog .error {
+  color: #ffaaa0;
+}
+.account-email {
+  white-space: nowrap;
+  flex-shrink: 0;
+}

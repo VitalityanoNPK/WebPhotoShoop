@@ -14,3 +14,52 @@ export function adjustPixels(
   }
   return data;
 }
+
+/** Увеличивает локальный контраст и сохраняет исходные значения альфа-канала. */
+export function sharpenPixels(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  amount = 1,
+) {
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 1 ||
+    height < 1 ||
+    data.length !== width * height * 4
+  )
+    throw new Error("Некорректный размер изображения.");
+  const source = new Uint8ClampedArray(data);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      for (let channel = 0; channel < 3; channel++) {
+        const center = source[i + channel];
+        const left = source[(y * width + Math.max(0, x - 1)) * 4 + channel];
+        const right =
+          source[(y * width + Math.min(width - 1, x + 1)) * 4 + channel];
+        const top = source[(Math.max(0, y - 1) * width + x) * 4 + channel];
+        const bottom =
+          source[(Math.min(height - 1, y + 1) * width + x) * 4 + channel];
+        data[i + channel] =
+          center + amount * (4 * center - left - right - top - bottom);
+      }
+    }
+  }
+  return data;
+}
+
+export function blurCanvas(source: HTMLCanvasElement, radius: number) {
+  if (!Number.isFinite(radius) || radius < 0 || radius > 30)
+    throw new Error("Сила размытия должна быть от 0 до 30 пикселей.");
+  const result = document.createElement("canvas");
+  result.width = source.width;
+  result.height = source.height;
+  const context = result.getContext("2d");
+  if (!context) throw new Error("Не удалось подготовить размытие.");
+  context.filter = `blur(${radius}px)`;
+  context.drawImage(source, 0, 0);
+  context.filter = "none";
+  return result;
+}

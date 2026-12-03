@@ -13,17 +13,36 @@ export type Snapshot = {
   label: string;
 };
 export const MAX_PIXELS = 8_000_000;
+export const MAX_SIDE = 4096;
 export const MAX_DOCUMENT_PIXELS = 16_000_000;
+type IdCrypto = {
+  randomUUID?: () => string;
+  getRandomValues?: (array: Uint8Array) => Uint8Array;
+};
+export function createLayerId(source: IdCrypto = globalThis.crypto) {
+  if (typeof source.randomUUID === "function") return source.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (source.getRandomValues) source.getRandomValues(bytes);
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.random() * 256;
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 export function validateSize(width: number, height: number) {
   if (
     !Number.isInteger(width) ||
     !Number.isInteger(height) ||
     width < 1 ||
     height < 1 ||
+    width > MAX_SIDE ||
+    height > MAX_SIDE ||
     width * height > MAX_PIXELS
   )
     throw new Error(
-      "Размер холста должен быть положительным и не превышать 8 миллионов пикселей.",
+      "Укажите целые размеры от 1 до 4096 px. Максимальная площадь — 8 Мп.",
     );
 }
 export function copyCanvas(source: HTMLCanvasElement) {
@@ -61,7 +80,7 @@ export class EditorDocument {
     c.width = this.width;
     c.height = this.height;
     const layer = {
-      id: crypto.randomUUID(),
+      id: createLayerId(),
       name,
       visible: true,
       opacity: 1,
@@ -76,6 +95,29 @@ export class EditorDocument {
     this.layers = this.layers.filter((l) => l.id !== id);
     this.activeId = this.layers.at(-1)!.id;
   }
+  duplicateLayer() {
+    const source = this.active;
+    const layer = this.addLayer(`${source.name.slice(0, 52)} (копия)`);
+    layer.canvas.getContext("2d")!.drawImage(source.canvas, 0, 0);
+    layer.visible = source.visible;
+    layer.opacity = source.opacity;
+    this.layers.pop();
+    this.layers.splice(this.layers.indexOf(source) + 1, 0, layer);
+  }
+  resize(width: number, height: number) {
+    validateSize(width, height);
+    if (width * height * this.layers.length > MAX_DOCUMENT_PIXELS)
+      throw new Error("Уменьшите размеры холста или число слоёв.");
+    this.layers = this.layers.map((layer) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext("2d")!.drawImage(layer.canvas, 0, 0, width, height);
+      return { ...layer, canvas };
+    });
+    this.width = width;
+    this.height = height;
+  }
   moveLayer(id: string, delta: number) {
     const i = this.layers.findIndex((l) => l.id === id),
       j = i + delta;
@@ -83,9 +125,10 @@ export class EditorDocument {
     [this.layers[i], this.layers[j]] = [this.layers[j], this.layers[i]];
   }
   render(target: HTMLCanvasElement) {
-    target.width = this.width;
-    target.height = this.height;
+    if (target.width !== this.width) target.width = this.width;
+    if (target.height !== this.height) target.height = this.height;
     const ctx = target.getContext("2d")!;
+    ctx.clearRect(0, 0, this.width, this.height);
     for (const l of this.layers) {
       if (!l.visible) continue;
       ctx.globalAlpha = l.opacity;
@@ -121,9 +164,26 @@ export class EditorDocument {
       l.canvas = c;
     }
   }
+  flip(axis: "horizontal" | "vertical") {
+    for (const layer of this.layers) {
+      const c = document.createElement("canvas");
+      c.width = this.width;
+      c.height = this.height;
+      const x = c.getContext("2d")!;
+      if (axis === "horizontal") {
+        x.translate(this.width, 0);
+        x.scale(-1, 1);
+      } else {
+        x.translate(0, this.height);
+        x.scale(1, -1);
+      }
+      x.drawImage(layer.canvas, 0, 0);
+      layer.canvas = c;
+    }
+  }
   crop(x: number, y: number, w: number, h: number) {
     validateSize(w, h);
-    if (x < 0 || y < 0 || x + w > this.width || y + h > this.height)
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x + w > this.width || y + h > this.height)
       throw new Error("Область обрезки должна находиться внутри холста.");
     for (const l of this.layers) {
       const c = document.createElement("canvas");

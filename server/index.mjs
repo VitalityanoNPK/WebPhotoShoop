@@ -3,6 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import packageInfo from "../package.json" with { type: "json" };
 import { createAuth } from "./auth.mjs";
 const root = path.resolve(fileURLToPath(new URL("../dist/", import.meta.url)));
 const mime = {
@@ -35,15 +36,18 @@ export function createServer(options = {}) {
       if (url.pathname === "/api/health") {
         res
           .writeHead(200, { "Content-Type": mime[".json"] })
-          .end(JSON.stringify({ status: "ok", version: "0.3.0" }));
+          .end(JSON.stringify({ status: "ok", version: packageInfo.version }));
         return;
       }
       if (url.pathname === "/api/capabilities") {
         res.writeHead(200, { "Content-Type": mime[".json"] }).end(
           JSON.stringify({
             maxPixels: 8000000,
+            maxSide: 4096,
             maxLayers: 12,
             formats: ["png", "jpeg", "webp"],
+            inputFormats: ["png", "jpeg", "webp", "bmp", "gif", "avif"],
+            outputFormats: ["png", "jpeg", "webp", "bmp", "avif (если поддерживается браузером)"],
             storage: "browser-memory",
           }),
         );

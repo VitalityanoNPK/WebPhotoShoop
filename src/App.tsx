@@ -3,45 +3,57 @@ import {
   EditorDocument,
   History,
   Snapshot,
-  MAX_PIXELS,
+  MAX_SIDE,
+  validateSize,
   copyCanvas,
 } from "./core/EditorDocument";
-import { adjustPixels } from "./core/filters";
+import { adjustPixels, blurCanvas, sharpenPixels } from "./core/filters";
 import { applyPreset, presets } from "./core/presets";
 import { Account } from "./Account";
-type Tool = "move" | "brush" | "eraser" | "text" | "crop";
+import { encodeBmp } from "./core/exportFormats";
+type Tool = "move" | "brush" | "eraser" | "text" | "crop" | "picker";
 const tools: { id: Tool; icon: string; name: string; key: string }[] = [
   { id: "move", icon: "↖", name: "Просмотр", key: "V" },
   { id: "brush", icon: "✎", name: "Кисть", key: "B" },
   { id: "eraser", icon: "▱", name: "Ластик", key: "E" },
   { id: "text", icon: "T", name: "Текст", key: "T" },
   { id: "crop", icon: "⌗", name: "Обрезка", key: "C" },
+  { id: "picker", icon: "◈", name: "Пипетка", key: "I" },
 ];
 export default function App() {
   const doc = useRef<EditorDocument | null>(null),
     history = useRef(new History<Snapshot>(8)),
     canvas = useRef<HTMLCanvasElement>(null),
+    viewport = useRef<HTMLDivElement>(null),
     input = useRef<HTMLInputElement>(null);
   const [revision, bump] = useState(0),
     [tool, setTool] = useState<Tool>("move"),
     [color, setColor] = useState("#c6fa68"),
     [size, setSize] = useState(24),
-    [zoom, setZoom] = useState(60),
+    [zoom, setZoom] = useState(0),
+    [viewSize, setViewSize] = useState({ w: 0, h: 0 }),
+    [welcome, setWelcome] = useState(true),
     [message, setMessage] = useState("Готово к работе"),
     [busy, setBusy] = useState(false),
-    [modal, setModal] = useState<"new" | "export" | "adjust" | null>(null),
+    [modal, setModal] = useState<"new" | "resize" | "export" | "adjust" | null>(null),
     [title, setTitle] = useState("Без названия"),
     [text, setText] = useState("Новый взгляд"),
     [format, setFormat] = useState("image/png"),
     [quality, setQuality] = useState(92),
+    [exportSize, setExportSize] = useState({ w: 1200, h: 800 }),
+    [keepAspect, setKeepAspect] = useState(true),
+    [avifSupported, setAvifSupported] = useState(false),
     [brightness, setBrightness] = useState(0),
     [contrast, setContrast] = useState(0),
     [saturation, setSaturation] = useState(100),
+    [blurRadius, setBlurRadius] = useState(6),
     [tab, setTab] = useState("layers"),
     [dimensions, setDimensions] = useState({ w: 1200, h: 800 }),
-    [cropBox, setCropBox] = useState({ x: 100, y: 100, w: 800, h: 500 });
+    [cropBox, setCropBox] = useState({ x: 0, y: 0, w: 1200, h: 800 });
   const [error, setError] = useState("");
   const drawing = useRef(false),
+    pointer = useRef<number | null>(null),
+    cropStart = useRef<{ x: number; y: number } | null>(null),
     last = useRef({ x: 0, y: 0 }),
     edited = useRef(false);
   const refresh = () => {
@@ -60,6 +72,7 @@ export default function App() {
       ),
     );
     edited.current = true;
+    setWelcome(false);
     refresh();
     setMessage(label);
   };
@@ -76,10 +89,22 @@ export default function App() {
     }
   };
   useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      setViewSize({ w: entry.contentRect.width, h: entry.contentRect.height });
+    });
+    if (viewport.current) observer.observe(viewport.current);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
     doc.current = new EditorDocument();
     history.current.clear();
     history.current.push(doc.current.snapshot("Холст создан"));
     refresh();
+  }, []);
+  useEffect(() => {
+    const probe = document.createElement("canvas");
+    probe.width = probe.height = 1;
+    probe.toBlob((blob) => setAvifSupported(blob?.type === "image/avif"), "image/avif");
   }, []);
   useEffect(() => {
     const handler = (e: BeforeUnloadEvent) => {
@@ -96,6 +121,7 @@ export default function App() {
       const s = history.current.undo();
       if (s) {
         doc.current!.restore(s);
+        setCropBox({ x: 0, y: 0, w: s.width, h: s.height });
         edited.current = true;
         refresh();
         setMessage("Действие отменено");
@@ -106,6 +132,7 @@ export default function App() {
       const s = history.current.redo();
       if (s) {
         doc.current!.restore(s);
+        setCropBox({ x: 0, y: 0, w: s.width, h: s.height });
         edited.current = true;
         refresh();
         setMessage("Действие повторено");
@@ -114,18 +141,25 @@ export default function App() {
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
       if (
-        (e.target as HTMLElement).matches("input,textarea,select") ||
+        (e.target instanceof HTMLElement &&
+          (e.target.isContentEditable || e.target.matches("input,textarea,select"))) ||
+        busy || pointer.current !== null ||
         modal ||
         document.querySelector("dialog[open]")
       )
         return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyZ") {
         e.preventDefault();
         e.shiftKey ? redo() : undo();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyY") {
+        e.preventDefault();
+        redo();
+        return;
+      }
       if (e.ctrlKey || e.metaKey) return;
-      const t = tools.find((t) => t.key.toLowerCase() === e.key.toLowerCase());
+      const t = tools.find((t) => `Key${t.key}` === e.code);
       if (t) setTool(t.id);
     };
     window.addEventListener("keydown", keys);
@@ -136,37 +170,40 @@ export default function App() {
       a = document.createElement("a");
     a.href = url;
     a.download = name;
+    document.body.append(a);
     a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
   };
   const load = async (file?: File) => {
-    if (!file) return;
+    if (!file || busy || pointer.current !== null) return;
+    if (edited.current && !window.confirm("Заменить текущую работу?")) {
+      if (input.current) input.current.value = "";
+      return;
+    }
     setBusy(true);
     setMessage("Открываем изображение…");
     try {
-      if (!["image/png", "image/jpeg", "image/webp"].includes(file.type))
-        throw new Error("Выберите PNG, JPEG или WebP.");
+      if (!["image/png", "image/jpeg", "image/webp", "image/bmp", "image/x-ms-bmp", "image/gif", "image/avif"].includes(file.type) &&
+          !(!file.type && /\.(png|jpe?g|webp|bmp|gif|avif)$/i.test(file.name)))
+        throw new Error("Выберите PNG, JPEG, WebP, BMP, GIF или AVIF.");
       if (file.size > 20 * 1024 * 1024)
         throw new Error("Файл слишком большой. Допустимо до 20 МБ.");
       const bitmap = await createImageBitmap(file);
       try {
-        if (bitmap.width * bitmap.height > MAX_PIXELS)
-          throw new Error(
-            "Изображение превышает 8 миллионов пикселей. Уменьшите его перед загрузкой.",
-          );
         const next = new EditorDocument(bitmap.width, bitmap.height);
         next.active.name = "Исходное изображение";
         next.active.canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
         doc.current = next;
         history.current.clear();
         history.current.push(next.snapshot("Изображение открыто"));
+        setCropBox({ x: 0, y: 0, w: bitmap.width, h: bitmap.height });
         setTitle(file.name.replace(/\.[^.]+$/, ""));
-        setZoom(Math.min(80, Math.round((640 / bitmap.width) * 100)));
+        setZoom(0);
+        setWelcome(false);
         edited.current = false;
         refresh();
-        setMessage(
-          "Изображение открыто. Оригинал остаётся на вашем устройстве.",
-        );
+        setMessage(`${file.type === "image/gif" ? "Первый кадр GIF открыт" : "Изображение открыто"}. Оригинал остаётся на вашем устройстве.`);
       } finally {
         bitmap.close();
       }
@@ -181,8 +218,25 @@ export default function App() {
       if (input.current) input.current.value = "";
     }
   };
+  useEffect(() => {
+    const paste = (event: ClipboardEvent) => {
+      if (document.querySelector("dialog[open], .overlay [role='dialog']") ||
+          (event.target instanceof HTMLElement &&
+            (event.target.isContentEditable || event.target.matches("input,textarea,select")))) return;
+      const file = Array.from(event.clipboardData?.files ?? []).find((item) =>
+        item.type.startsWith("image/"),
+      );
+      if (file) {
+        event.preventDefault();
+        void load(file);
+      }
+    };
+    window.addEventListener("paste", paste);
+    return () => window.removeEventListener("paste", paste);
+  });
   const demo = () =>
     safe(() => {
+      if (edited.current && !window.confirm("Заменить текущую работу демонстрационным холстом?")) return;
       const d = new EditorDocument(1200, 800),
         x = d.active.canvas.getContext("2d")!,
         g = x.createLinearGradient(0, 0, 1000, 800);
@@ -226,9 +280,12 @@ export default function App() {
       ctx.font = "22px Arial";
       ctx.fillText("КОЛЛЕКЦИЯ МОМЕНТОВ  /  2026", 86, 230);
       doc.current = d;
+      setCropBox({ x: 0, y: 0, w: d.width, h: d.height });
       history.current.clear();
       history.current.push(d.snapshot("Демо открыто"));
       setTitle("Тёплый горизонт");
+      setZoom(0);
+      setWelcome(false);
       edited.current = false;
       refresh();
     });
@@ -256,10 +313,31 @@ export default function App() {
   };
   const down = (e: PE<HTMLCanvasElement>) =>
     safe(() => {
-      if (busy || !doc.current) return;
-      if (!doc.current.active.visible)
-        throw new Error("Слой скрыт. Включите видимость, чтобы рисовать.");
+      if (busy || !doc.current || !e.isPrimary || e.button !== 0 ||
+          pointer.current !== null || tool === "move") return;
       const p = point(e);
+      if (tool === "picker") {
+        const [r, g, b, alpha] = e.currentTarget.getContext("2d")!
+          .getImageData(Math.floor(p.x), Math.floor(p.y), 1, 1).data;
+        if (!alpha) throw new Error("Выберите непрозрачный участок.");
+        const hex = "#" + [r, g, b].map((c) => c.toString(16).padStart(2, "0")).join("");
+        setColor(hex);
+        setMessage(`Выбран цвет ${hex}`);
+        return;
+      }
+      if (tool !== "crop" && !doc.current.active.visible)
+        throw new Error("Слой скрыт. Включите видимость, чтобы рисовать.");
+      if (tool === "crop") {
+        const start = {
+          x: Math.max(0, Math.min(doc.current.width - 1, Math.floor(p.x))),
+          y: Math.max(0, Math.min(doc.current.height - 1, Math.floor(p.y))),
+        };
+        cropStart.current = start;
+        setCropBox({ ...start, w: 1, h: 1 });
+        e.currentTarget.setPointerCapture(e.pointerId);
+        pointer.current = e.pointerId;
+        return;
+      }
       if (tool === "text") {
         const x = doc.current.active.canvas.getContext("2d")!;
         x.fillStyle = color;
@@ -271,29 +349,49 @@ export default function App() {
         drawing.current = true;
         last.current = p;
         e.currentTarget.setPointerCapture(e.pointerId);
+        pointer.current = e.pointerId;
         stroke(p, p);
       }
     });
-  const finish = () => {
+  const finish = (event: PE<HTMLCanvasElement>) => {
+    if (event.pointerId !== pointer.current) return;
+    pointer.current = null;
+    cropStart.current = null;
     if (drawing.current) {
       drawing.current = false;
       commit(tool === "eraser" ? "Ластик применён" : "Мазок кисти");
     }
   };
   const exportImage = async () => {
+    setError("");
     setBusy(true);
     setMessage("Подготавливаем файл…");
     try {
       await new Promise((r) => setTimeout(r, 30));
       const c = document.createElement("canvas");
       doc.current!.render(c);
+      const { w: width, h: height } = exportSize;
+      validateSize(width, height);
+      if (width !== c.width || height !== c.height) {
+        const resized = document.createElement("canvas");
+        resized.width = width;
+        resized.height = height;
+        resized.getContext("2d")!.drawImage(c, 0, 0, width, height);
+        c.width = width;
+        c.height = height;
+        c.getContext("2d")!.drawImage(resized, 0, 0);
+      }
+      let blob: Blob;
+      if (format === "image/bmp") {
+        blob = encodeBmp(c.getContext("2d", { willReadFrequently: true })!.getImageData(0, 0, c.width, c.height));
+      } else {
       if (format === "image/jpeg") {
         const ctx = c.getContext("2d")!;
         ctx.globalCompositeOperation = "destination-over";
         ctx.fillStyle = "#fff";
         ctx.fillRect(0, 0, c.width, c.height);
       }
-      const blob = await new Promise<Blob>((resolve, reject) =>
+      blob = await new Promise<Blob>((resolve, reject) =>
         c.toBlob(
           (b) =>
             b ? resolve(b) : reject(new Error("Не удалось подготовить файл.")),
@@ -305,14 +403,17 @@ export default function App() {
         throw new Error(
           "Браузер не поддерживает выбранный формат. Выберите PNG.",
         );
+      }
       download(
         blob,
-        `${title.replace(/[<>:"/\\|?*]/g, "_")}.${format === "image/jpeg" ? "jpg" : format.split("/")[1]}`,
+        `${title.trim().replace(/[<>:"/\\|?*]/g, "_") || "Изображение"}.${format === "image/jpeg" ? "jpg" : format.split("/")[1]}`,
       );
-      setMessage("Файл подготовлен для скачивания");
+      setMessage(`Файл готов · ${(blob.size / 1024).toFixed(0)} КБ`);
       setModal(null);
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : "Экспорт не выполнен.");
+      const message = e instanceof Error ? e.message : "Экспорт не выполнен.";
+      setMessage(message);
+      setError(message);
     } finally {
       setBusy(false);
     }
@@ -345,16 +446,22 @@ export default function App() {
     return () => document.removeEventListener("keydown", trap);
   }, [modal]);
   const d = doc.current;
+  const scale = zoom ? zoom / 100 : Math.min(
+    1,
+    Math.max(1, viewSize.w) / (d?.width ?? 1200),
+    Math.max(1, viewSize.h) / (d?.height ?? 800),
+  );
+  const displaySize = { width: (d?.width ?? 1200) * scale, height: (d?.height ?? 800) * scale };
   return (
     <div className="app" data-revision={revision}>
       <header>
-        <a className="brand" href="/" aria-label="WebPhotoShoop">
+        <div className="brand" aria-label="WebPhotoShoop">
           W<span>✳</span>
-        </a>
+        </div>
         <div className="project-name">
           <strong>{title}</strong>
           <span>
-            Локальный проект <i /> v0.3
+            Локальный проект <i /> v0.6.0
           </span>
         </div>
         <div className="header-actions">
@@ -367,7 +474,7 @@ export default function App() {
           </button>
           <button
             className="primary"
-            onClick={() => setModal("export")}
+            onClick={() => { if (doc.current) setExportSize({ w: doc.current.width, h: doc.current.height }); setModal("export"); }}
             disabled={busy}
           >
             Экспорт <span>↗</span>
@@ -434,6 +541,7 @@ export default function App() {
               aria-label={t.name}
               title={`${t.name} (${t.key})`}
               className={tool === t.id ? "active" : ""}
+              aria-pressed={tool === t.id}
               onClick={() => setTool(t.id)}
               key={t.id}
             >
@@ -448,6 +556,7 @@ export default function App() {
             onClick={() =>
               safe(() => {
                 d!.rotate();
+                setCropBox({ x: 0, y: 0, w: d!.width, h: d!.height });
                 commit("Холст повёрнут");
               })
             }
@@ -467,7 +576,17 @@ export default function App() {
           >
             ☼
           </button>
-          <span className="toolbar-end">0.3</span>
+          <button
+            aria-label="Изменить размер холста"
+            title="Изменить размер холста"
+            disabled={!d || busy}
+            onClick={() => {
+              setDimensions({ w: d!.width, h: d!.height });
+              setModal("resize");
+            }}
+          >
+            ⤢
+          </button>
         </nav>
         <main
           className="stage"
@@ -485,16 +604,41 @@ export default function App() {
               Открыть демо ↗
             </button>
           </div>
-          <div className="canvas-scroll">
+          <div className="canvas-scroll" ref={viewport}>
             <canvas
               ref={canvas}
               style={{
-                width: d ? (d.width * zoom) / 100 : 720,
-                height: d ? (d.height * zoom) / 100 : 480,
+                ...displaySize,
                 cursor: tool === "move" ? "default" : "crosshair",
               }}
               onPointerDown={down}
               onPointerMove={(e) => {
+                if (e.pointerId !== pointer.current) return;
+                if (cropStart.current && d) {
+                  const p = point(e),
+                    start = cropStart.current,
+                    x = Math.max(
+                      0,
+                      Math.min(d.width - 1, Math.floor(Math.min(start.x, p.x))),
+                    ),
+                    y = Math.max(
+                      0,
+                      Math.min(
+                        d.height - 1,
+                        Math.floor(Math.min(start.y, p.y)),
+                      ),
+                    ),
+                    right = Math.max(
+                      x + 1,
+                      Math.min(d.width, Math.ceil(Math.max(start.x, p.x))),
+                    ),
+                    bottom = Math.max(
+                      y + 1,
+                      Math.min(d.height, Math.ceil(Math.max(start.y, p.y))),
+                    );
+                  setCropBox({ x, y, w: right - x, h: bottom - y });
+                  return;
+                }
                 if (drawing.current) {
                   const p = point(e);
                   stroke(last.current, p);
@@ -503,9 +647,26 @@ export default function App() {
               }}
               onPointerUp={finish}
               onPointerCancel={finish}
+              onLostPointerCapture={finish}
             />
-            {history.current.entries.length === 1 &&
-              title === "Без названия" && (
+            {tool === "crop" && d && (
+              <div
+                className="crop-overlay"
+                aria-hidden="true"
+                style={displaySize}
+              >
+                <div
+                  className="crop-window"
+                  style={{
+                    left: `${(cropBox.x / d.width) * 100}%`,
+                    top: `${(cropBox.y / d.height) * 100}%`,
+                    width: `${(cropBox.w / d.width) * 100}%`,
+                    height: `${(cropBox.h / d.height) * 100}%`,
+                  }}
+                />
+              </div>
+            )}
+            {welcome && (
                 <div className="welcome">
                   <span className="welcome-mark">✳</span>
                   <h1>Место для нового взгляда</h1>
@@ -524,7 +685,7 @@ export default function App() {
                   <button onClick={demo} disabled={busy}>
                     Попробовать на демо
                   </button>
-                  <small>PNG, JPEG, WebP · до 20 МБ</small>
+                  <small>PNG, JPEG, WebP, BMP, GIF, AVIF · до 20 МБ</small>
                 </div>
               )}
           </div>
@@ -539,7 +700,8 @@ export default function App() {
                 value={zoom}
                 onChange={(e) => setZoom(+e.target.value)}
               >
-                {Array.from(new Set([25, 50, 60, 75, 100, 125, zoom]))
+                <option value={0}>Вписать</option>
+                {[25, 50, 60, 75, 100, 125, 200]
                   .sort((a, b) => a - b)
                   .map((z) => (
                     <option key={z} value={z}>
@@ -552,8 +714,8 @@ export default function App() {
         </main>
         <aside>
           <div className="properties">
-            <span className="eyebrow">ЦВЕТОВЫЕ ЭФФЕКТЫ</span>
-            <p>Для активного слоя. Результат можно отменить.</p>
+            <span className="eyebrow">ФИЛЬТРЫ И ЭФФЕКТЫ</span>
+            <p>Для активного слоя. Любое действие можно отменить.</p>
             <div className="preset-buttons">
               {presets.map((preset) => (
                 <button
@@ -577,6 +739,76 @@ export default function App() {
                   {preset.name}
                 </button>
               ))}
+            </div>
+            <label>
+              Размытие <output>{blurRadius} px</output>
+              <input
+                aria-label="Сила размытия"
+                type="range"
+                min="1"
+                max="30"
+                value={blurRadius}
+                onChange={(e) => setBlurRadius(+e.target.value)}
+              />
+            </label>
+            <div className="preset-buttons filter-actions">
+              <button
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setMessage("Размываем слой…");
+                  await new Promise((r) => setTimeout(r, 20));
+                  safe(() => {
+                    d!.active.canvas = blurCanvas(d!.active.canvas, blurRadius);
+                    commit(`Размытие ${blurRadius} px применено`);
+                  });
+                  setBusy(false);
+                }}
+              >
+                Применить размытие
+              </button>
+              <button
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setMessage("Повышаем резкость…");
+                  await new Promise((r) => setTimeout(r, 20));
+                  safe(() => {
+                    const c = copyCanvas(d!.active.canvas),
+                      ctx = c.getContext("2d")!,
+                      pixels = ctx.getImageData(0, 0, c.width, c.height);
+                    sharpenPixels(pixels.data, c.width, c.height);
+                    ctx.putImageData(pixels, 0, 0);
+                    d!.active.canvas = c;
+                    commit("Резкость повышена");
+                  });
+                  setBusy(false);
+                }}
+              >
+                Резкость
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  safe(() => {
+                    d!.flip("horizontal");
+                    commit("Отражено по горизонтали");
+                  })
+                }
+              >
+                Отразить ↔
+              </button>
+              <button
+                disabled={busy}
+                onClick={() =>
+                  safe(() => {
+                    d!.flip("vertical");
+                    commit("Отражено по вертикали");
+                  })
+                }
+              >
+                Отразить ↕
+              </button>
             </div>
           </div>
           <div className="aside-title">
@@ -649,7 +881,18 @@ export default function App() {
                   ＋ Добавить слой
                 </button>
                 <button
+                  aria-label="Дублировать слой"
+                  title="Дублировать слой"
+                  onClick={() => safe(() => {
+                    d!.duplicateLayer();
+                    commit("Слой продублирован");
+                  })}
+                >
+                  ▣
+                </button>
+                <button
                   aria-label="Удалить слой"
+                  disabled={!d || d.layers.length === 1}
                   onClick={() =>
                     safe(() => {
                       d!.removeLayer(d!.activeId);
@@ -666,7 +909,7 @@ export default function App() {
                   Название{" "}
                   <input
                     aria-label="Название слоя"
-                    key={d?.activeId}
+                    key={`${d?.activeId}:${d?.active.name}`}
                     defaultValue={d?.active.name ?? ""}
                     maxLength={60}
                     onBlur={(e) =>
@@ -700,6 +943,7 @@ export default function App() {
                 </label>
                 <div className="row">
                   <button
+                    disabled={!d || d.active === d.layers.at(-1)}
                     onClick={() =>
                       safe(() => {
                         d!.moveLayer(d!.activeId, 1);
@@ -710,6 +954,7 @@ export default function App() {
                     ↑ Выше
                   </button>
                   <button
+                    disabled={!d || d.active === d.layers[0]}
                     onClick={() =>
                       safe(() => {
                         d!.moveLayer(d!.activeId, -1);
@@ -733,13 +978,23 @@ export default function App() {
             </ol>
           )}
           {tool === "crop" && (
-            <div className="properties">
+            <div className="properties crop-properties">
               <span className="eyebrow">ОБРЕЗКА В ПИКСЕЛЯХ</span>
               {(["x", "y", "w", "h"] as const).map((k) => (
                 <label key={k}>
                   {{ x: "Слева", y: "Сверху", w: "Ширина", h: "Высота" }[k]}
                   <input
                     type="number"
+                    min={k === "x" || k === "y" ? 0 : 1}
+                    max={
+                      k === "x"
+                        ? d!.width - 1
+                        : k === "y"
+                          ? d!.height - 1
+                          : k === "w"
+                            ? d!.width - cropBox.x
+                            : d!.height - cropBox.y
+                    }
                     value={cropBox[k]}
                     onChange={(e) =>
                       setCropBox({ ...cropBox, [k]: +e.target.value })
@@ -752,6 +1007,7 @@ export default function App() {
                 onClick={() =>
                   safe(() => {
                     d!.crop(cropBox.x, cropBox.y, cropBox.w, cropBox.h);
+                    setCropBox({ x: 0, y: 0, w: d!.width, h: d!.height });
                     commit("Изображение обрезано");
                   })
                 }
@@ -782,7 +1038,7 @@ export default function App() {
         hidden
         ref={input}
         type="file"
-        accept="image/png,image/jpeg,image/webp"
+        accept="image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif,image/avif"
         onChange={(e) => void load(e.target.files?.[0])}
       />
       {modal && (
@@ -814,6 +1070,8 @@ export default function App() {
             <h2 id="dialog-title">
               {modal === "new"
                 ? "Начнём с чистого холста"
+                : modal === "resize"
+                  ? "Изменить размер холста"
                 : modal === "export"
                   ? "Готово к публикации"
                   : "Свет и цвет"}
@@ -823,15 +1081,16 @@ export default function App() {
                 {error}
               </p>
             )}
-            {modal === "new" ? (
+            {modal === "new" || modal === "resize" ? (
               <>
-                <p>Выберите размер. Максимум — 8 миллионов пикселей.</p>
+                <p>До {MAX_SIDE} px по каждой стороне и до 8 Мп. {modal === "resize" && "Все слои масштабируются вместе с холстом."}</p>
                 <label>
                   Ширина, px
                   <input
                     autoFocus
                     type="number"
                     min="1"
+                    max={MAX_SIDE}
                     value={dimensions.w}
                     onChange={(e) =>
                       setDimensions({ ...dimensions, w: +e.target.value })
@@ -843,20 +1102,28 @@ export default function App() {
                   <input
                     type="number"
                     min="1"
+                    max={MAX_SIDE}
                     value={dimensions.h}
                     onChange={(e) =>
                       setDimensions({ ...dimensions, h: +e.target.value })
                     }
                   />
                 </label>
-                <p className="notice">
+                {modal === "new" && edited.current && <p className="notice">
                   Создание нового холста заменит текущую работу. Сначала
                   экспортируйте нужный результат.
-                </p>
+                </p>}
                 <button
                   className="primary wide"
                   onClick={() =>
                     safe(() => {
+                      if (modal === "resize" && d) {
+                        d.resize(dimensions.w, dimensions.h);
+                        setCropBox({ x: 0, y: 0, w: d.width, h: d.height });
+                        commit("Размер холста изменён");
+                        setModal(null);
+                        return;
+                      }
                       doc.current = new EditorDocument(
                         dimensions.w,
                         dimensions.h,
@@ -865,21 +1132,30 @@ export default function App() {
                       history.current.push(
                         doc.current.snapshot("Холст создан"),
                       );
+                      setCropBox({
+                        x: 0,
+                        y: 0,
+                        w: doc.current.width,
+                        h: doc.current.height,
+                      });
                       setTitle("Без названия");
+                      setZoom(0);
+                      setWelcome(false);
+                      setMessage("Холст создан");
                       edited.current = false;
                       refresh();
                       setModal(null);
                     })
                   }
                 >
-                  Создать холст
+                  {modal === "resize" ? "Изменить размер" : "Создать холст"}
                 </button>
               </>
             ) : modal === "export" ? (
               <>
                 <p>
-                  Скачайте результат на устройство. Скрытые слои не попадут в
-                  файл.
+                  Выберите формат и размеры файла. JPEG и WebP уменьшаются при снижении качества; GIF импортируется как один кадр.
+                  Скрытые слои не попадут в файл.
                 </p>
                 <label>
                   Имя файла
@@ -899,12 +1175,14 @@ export default function App() {
                     <option value="image/png">PNG — прозрачный фон</option>
                     <option value="image/jpeg">JPEG — белый фон</option>
                     <option value="image/webp">WebP — компактный файл</option>
+                    <option value="image/bmp">BMP — без потерь</option>
+                    {avifSupported && <option value="image/avif">AVIF — компактный файл</option>}
                   </select>
                 </label>
                 <label>
-                  Качество {quality}%
+                  Качество / сжатие {quality}%
                   <input
-                    disabled={format === "image/png"}
+                    disabled={["image/png", "image/bmp"].includes(format)}
                     type="range"
                     min="10"
                     max="100"
@@ -912,6 +1190,12 @@ export default function App() {
                     onChange={(e) => setQuality(+e.target.value)}
                   />
                 </label>
+                <div className="export-meta">Размер при экспорте · до {MAX_SIDE} px на сторону и до 8 Мп</div>
+                <div className="dimension-fields">
+                  <label>Ширина<input type="number" min="1" max={MAX_SIDE} value={exportSize.w} onChange={(e) => { const w = +e.target.value; setExportSize({ w, h: keepAspect && d ? Math.max(1, Math.round(w * d.height / d.width)) : exportSize.h }); }} /></label>
+                  <button type="button" className={keepAspect ? "active" : ""} aria-label="Сохранять пропорции" title="Сохранять пропорции" onClick={() => setKeepAspect(!keepAspect)}>⛓</button>
+                  <label>Высота<input type="number" min="1" max={MAX_SIDE} value={exportSize.h} onChange={(e) => { const h = +e.target.value; setExportSize({ h, w: keepAspect && d ? Math.max(1, Math.round(h * d.width / d.height)) : exportSize.w }); }} /></label>
+                </div>
                 <div className="export-meta">
                   {d?.width} × {d?.height} px ·{" "}
                   {d?.layers.filter((l) => l.visible).length} видимых слоёв
