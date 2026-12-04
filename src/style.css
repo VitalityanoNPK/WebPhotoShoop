@@ -752,6 +752,153 @@ footer [role="status"] {
     padding-left: 4px;
   }
 }
+
+.app {
+  --surface: #181a24;
+  --panel: #202231;
+  --edge: #343749;
+  --paper: #11131e;
+  --ink: #edf0fc;
+  --subtle: #acb1c8;
+  --accent: #c9b8ff;
+  --accent-ink: #211540;
+  --selection: #31294b;
+  color: var(--ink);
+  background: var(--surface);
+}
+.app[data-theme="light"] {
+  --surface: #f5f3fa;
+  --panel: #fff;
+  --edge: #dbd5e8;
+  --paper: #eae6f3;
+  --ink: #242036;
+  --subtle: #59536f;
+  --accent: #694abb;
+  --accent-ink: #fff;
+  --selection: #eee6ff;
+}
+.app :is(header, .options, .toolbar, aside, footer, .modal, .account-dialog) {
+  border-color: var(--edge);
+  background: var(--panel);
+  color: var(--ink);
+}
+.app :is(button, input, select) {
+  color: var(--ink);
+  border-color: var(--edge);
+}
+.app :is(input, select) {
+  background: var(--surface);
+  color-scheme: dark;
+}
+.app[data-theme="light"] :is(input, select) { color-scheme: light; }
+.app input[type="range"], .app input[type="checkbox"] { accent-color: var(--accent); }
+.app button { background-color: var(--surface); }
+.app button:hover:not(:disabled) { background-color: var(--selection); }
+.app :is(.primary, .toolbar button.active) {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+.app :is(.primary, .toolbar button.active):hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(1.09);
+}
+.app :focus-visible { outline-color: var(--accent); }
+.app :is(.muted, .eyebrow, .project-name > span, .options label, .options b, .stage-bottom, .properties label, .modal label, .modal p, .properties p, .tip p, .tip strong) {
+  color: var(--subtle);
+}
+.app :is(.stage-top, .stage-bottom, .properties, .tabs, .tip, .project-name) {
+  border-color: var(--edge);
+}
+.brand {
+  font-family: inherit;
+  gap: 10px;
+  letter-spacing: -0.5px;
+}
+.brand .brand-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 20px;
+}
+.brand .brand-word {
+  color: var(--ink);
+  font: inherit;
+  font-size: 17px;
+}
+.settings-button { font-size: 16px; }
+.stage { background: var(--paper); }
+.canvas-scroll { background-image: none; }
+.canvas-scroll[data-grid="true"] {
+  background-image: radial-gradient(var(--subtle) 0.75px, transparent 0.75px);
+  background-size: 18px 18px;
+}
+.canvas-guides {
+  grid-area: 1/1;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(#9874ff, #9874ff) center / 1px 100% no-repeat,
+    linear-gradient(#9874ff, #9874ff) center / 100% 1px no-repeat;
+}
+.app .welcome {
+  background: var(--panel);
+  border-color: var(--edge);
+  border-radius: 20px;
+}
+.welcome-mark { color: var(--accent); }
+.welcome h1 { font-weight: 650; }
+.welcome p, .welcome small { color: var(--subtle); }
+.toolbar { overflow: auto; }
+.app .toolbar button { background-color: transparent; }
+.app .toolbar button.active { background-color: var(--accent); }
+.palette-panel { padding-top: 16px; }
+.palette-panel select { width: 100%; }
+.palette-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.palette-heading h2 { font-size: 15px; margin: 0; }
+.selected-paint { display: flex; align-items: center; gap: 7px; }
+.selected-paint input { margin: 0; width: 25px; height: 25px; }
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+.swatches button {
+  aspect-ratio: 1;
+  padding: 0;
+  border-radius: 8px;
+}
+.swatches button[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: 2px; }
+.effects-panel summary { font-size: 13px; font-weight: 600; cursor: pointer; }
+.details-body { padding-top: 14px; }
+.details-body label { display: block; margin-top: 12px; }
+.app .tabs .selected { color: var(--ink); border-bottom-color: var(--accent); }
+.app .layer.selected { background: var(--selection); border-color: var(--edge); }
+.app :is(.layer-name > span:last-child, .properties output, .stage-top button, footer [role="status"], .history-list) { color: var(--ink); }
+.app :is(.layer-name small, .history-list span) { color: var(--subtle); }
+.app .export-meta { color: var(--subtle); background: var(--surface); }
+.modal label.inline-check { display: flex; align-items: center; gap: 10px; }
+.modal .inline-check input { width: auto; margin: 0; }
+@media (max-width: 720px) {
+  .brand .brand-word { font-size: 15px; }
+  .project-name { flex: 1; }
+  .header-actions button { min-height: 36px; }
+  .swatches { grid-template-columns: repeat(6, minmax(32px, 44px)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app * { animation-duration: 0s; transition-duration: 0s; }
+}
 .preset-buttons {
   display: flex;
   flex-wrap: wrap;

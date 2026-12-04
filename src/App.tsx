@@ -11,7 +11,9 @@ import { adjustPixels, blurCanvas, sharpenPixels } from "./core/filters";
 import { applyPreset, presets } from "./core/presets";
 import { Account } from "./Account";
 import { encodeBmp } from "./core/exportFormats";
-type Tool = "move" | "brush" | "eraser" | "text" | "crop" | "picker";
+import { fillArea, paintShape, palettes, type Point, type Shape } from "./core/paint";
+import { openProject, saveProject } from "./core/project";
+type Tool = "move" | "brush" | "eraser" | "text" | "crop" | "picker" | "fill" | Shape;
 const tools: { id: Tool; icon: string; name: string; key: string }[] = [
   { id: "move", icon: "↖", name: "Просмотр", key: "V" },
   { id: "brush", icon: "✎", name: "Кисть", key: "B" },
@@ -19,7 +21,24 @@ const tools: { id: Tool; icon: string; name: string; key: string }[] = [
   { id: "text", icon: "T", name: "Текст", key: "T" },
   { id: "crop", icon: "⌗", name: "Обрезка", key: "C" },
   { id: "picker", icon: "◈", name: "Пипетка", key: "I" },
+  { id: "fill", icon: "◩", name: "Заливка", key: "G" },
+  { id: "line", icon: "╱", name: "Линия", key: "L" },
+  { id: "rectangle", icon: "□", name: "Прямоугольник", key: "R" },
+  { id: "ellipse", icon: "○", name: "Эллипс", key: "O" },
+  { id: "gradient", icon: "◐", name: "Градиент", key: "D" },
 ];
+const isShape = (tool: Tool): tool is Shape =>
+  tool === "line" || tool === "rectangle" || tool === "ellipse" || tool === "gradient";
+const settingsKey = "webphotoshoop.settings";
+const staticEditor = location.protocol === "file:" || import.meta.env.VITE_STATIC_DEMO === "1";
+function readSettings() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(settingsKey) ?? "{}");
+    return { theme: saved?.theme === "light" ? "light" : "dark", grid: saved?.grid === true, guides: saved?.guides === true };
+  } catch {
+    return { theme: "dark", grid: false, guides: false };
+  }
+}
 export default function App() {
   const doc = useRef<EditorDocument | null>(null),
     history = useRef(new History<Snapshot>(8)),
@@ -29,16 +48,23 @@ export default function App() {
   const [revision, bump] = useState(0),
     [tool, setTool] = useState<Tool>("move"),
     [color, setColor] = useState("#c6fa68"),
+    [secondary, setSecondary] = useState("#284e76"),
+    [palette, setPalette] = useState<keyof typeof palettes>("Масляная мастерская"),
+    [brush, setBrush] = useState<"round" | "marker" | "pencil" | "glow">("round"),
+    [solid, setSolid] = useState(false),
+    [tolerance, setTolerance] = useState(24),
+    [settings, setSettings] = useState(readSettings),
     [size, setSize] = useState(24),
     [zoom, setZoom] = useState(0),
     [viewSize, setViewSize] = useState({ w: 0, h: 0 }),
     [welcome, setWelcome] = useState(true),
     [message, setMessage] = useState("Готово к работе"),
     [busy, setBusy] = useState(false),
-    [modal, setModal] = useState<"new" | "resize" | "export" | "adjust" | null>(null),
+    [modal, setModal] = useState<"new" | "resize" | "export" | "adjust" | "settings" | "save" | null>(null),
     [title, setTitle] = useState("Без названия"),
     [text, setText] = useState("Новый взгляд"),
     [format, setFormat] = useState("image/png"),
+    [exportName, setExportName] = useState("Изображение"),
     [quality, setQuality] = useState(92),
     [exportSize, setExportSize] = useState({ w: 1200, h: 800 }),
     [keepAspect, setKeepAspect] = useState(true),
@@ -52,6 +78,7 @@ export default function App() {
     [cropBox, setCropBox] = useState({ x: 0, y: 0, w: 1200, h: 800 });
   const [error, setError] = useState("");
   const drawing = useRef(false),
+    shapeStart = useRef<{ point: Point; tool: Shape } | null>(null),
     pointer = useRef<number | null>(null),
     cropStart = useRef<{ x: number; y: number } | null>(null),
     last = useRef({ x: 0, y: 0 }),
@@ -88,6 +115,9 @@ export default function App() {
       setError(msg);
     }
   };
+  useEffect(() => {
+    try { localStorage.setItem(settingsKey, JSON.stringify(settings)); } catch {}
+  }, [settings]);
   useEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
       setViewSize({ w: entry.contentRect.width, h: entry.contentRect.height });
@@ -158,6 +188,11 @@ export default function App() {
         redo();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") {
+        e.preventDefault();
+        setModal("save");
+        return;
+      }
       if (e.ctrlKey || e.metaKey) return;
       const t = tools.find((t) => `Key${t.key}` === e.code);
       if (t) setTool(t.id);
@@ -182,8 +217,23 @@ export default function App() {
       return;
     }
     setBusy(true);
-    setMessage("Открываем изображение…");
+    const projectFile = /\.wps$/i.test(file.name);
+    setMessage(projectFile ? "Открываем проект…" : "Открываем изображение…");
     try {
+      if (projectFile) {
+        const project = await openProject(file);
+        doc.current = project.doc;
+        history.current.clear();
+        history.current.push(project.doc.snapshot("Проект открыт"));
+        setCropBox({ x: 0, y: 0, w: project.doc.width, h: project.doc.height });
+        setTitle(project.title);
+        setZoom(0);
+        setWelcome(false);
+        edited.current = false;
+        refresh();
+        setMessage("Проект открыт. Слои доступны для редактирования.");
+        return;
+      }
       if (!["image/png", "image/jpeg", "image/webp", "image/bmp", "image/x-ms-bmp", "image/gif", "image/avif"].includes(file.type) &&
           !(!file.type && /\.(png|jpe?g|webp|bmp|gif|avif)$/i.test(file.name)))
         throw new Error("Выберите PNG, JPEG, WebP, BMP, GIF или AVIF.");
@@ -198,7 +248,7 @@ export default function App() {
         history.current.clear();
         history.current.push(next.snapshot("Изображение открыто"));
         setCropBox({ x: 0, y: 0, w: bitmap.width, h: bitmap.height });
-        setTitle(file.name.replace(/\.[^.]+$/, ""));
+        setTitle(file.name.replace(/\.[^.]+$/, "").slice(0, 100));
         setZoom(0);
         setWelcome(false);
         edited.current = false;
@@ -301,13 +351,20 @@ export default function App() {
     ctx.globalCompositeOperation =
       tool === "eraser" ? "destination-out" : "source-over";
     ctx.strokeStyle = color;
-    ctx.lineWidth = size;
-    ctx.lineCap = "round";
+    ctx.save();
+    ctx.lineWidth = tool === "brush" && brush === "pencil" ? Math.max(1, size / 5) : size;
+    ctx.lineCap = tool === "brush" && brush === "marker" ? "square" : "round";
     ctx.lineJoin = "round";
+    if (tool === "brush" && brush === "marker") ctx.globalAlpha = 0.22;
+    if (tool === "brush" && brush === "glow") {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = size;
+    }
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x + 0.01, b.y + 0.01);
     ctx.stroke();
+    ctx.restore();
     ctx.globalCompositeOperation = "source-over";
     doc.current!.render(canvas.current!);
   };
@@ -327,6 +384,22 @@ export default function App() {
       }
       if (tool !== "crop" && !doc.current.active.visible)
         throw new Error("Слой скрыт. Включите видимость, чтобы рисовать.");
+      if (isShape(tool)) {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        pointer.current = e.pointerId;
+        shapeStart.current = { point: p, tool };
+        return;
+      }
+      if (tool === "fill") {
+        const ctx = doc.current.active.canvas.getContext("2d")!;
+        const pixels = ctx.getImageData(0, 0, doc.current.width, doc.current.height);
+        const rgb = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+        if (fillArea(pixels, p, [...rgb, 255], tolerance)) {
+          ctx.putImageData(pixels, 0, 0);
+          commit("Область залита цветом");
+        }
+        return;
+      }
       if (tool === "crop") {
         const start = {
           x: Math.max(0, Math.min(doc.current.width - 1, Math.floor(p.x))),
@@ -357,6 +430,17 @@ export default function App() {
     if (event.pointerId !== pointer.current) return;
     pointer.current = null;
     cropStart.current = null;
+    const shape = shapeStart.current;
+    shapeStart.current = null;
+    if (shape) {
+      const end = point(event);
+      if (event.type === "pointerup" && (end.x !== shape.point.x || end.y !== shape.point.y)) {
+        safe(() => {
+          paintShape(doc.current!.active.canvas.getContext("2d")!, shape.tool, shape.point, end, color, secondary, size, solid);
+          commit(`${tools.find((item) => item.id === shape.tool)!.name} · добавлено`);
+        });
+      } else refresh();
+    }
     if (drawing.current) {
       drawing.current = false;
       commit(tool === "eraser" ? "Ластик применён" : "Мазок кисти");
@@ -406,7 +490,7 @@ export default function App() {
       }
       download(
         blob,
-        `${title.trim().replace(/[<>:"/\\|?*]/g, "_") || "Изображение"}.${format === "image/jpeg" ? "jpg" : format.split("/")[1]}`,
+        `${exportName.trim().replace(/[<>:"/\\|?*]/g, "_") || "Изображение"}.${format === "image/jpeg" ? "jpg" : format.split("/")[1]}`,
       );
       setMessage(`Файл готов · ${(blob.size / 1024).toFixed(0)} КБ`);
       setModal(null);
@@ -453,32 +537,40 @@ export default function App() {
   );
   const displaySize = { width: (d?.width ?? 1200) * scale, height: (d?.height ?? 800) * scale };
   return (
-    <div className="app" data-revision={revision}>
+    <div className="app" data-revision={revision} data-theme={settings.theme}>
       <header>
         <div className="brand" aria-label="WebPhotoShoop">
-          W<span>✳</span>
+          <span className="brand-mark" aria-hidden="true">✦</span>
+          <span className="brand-word">WebPhotoShoop</span>
         </div>
         <div className="project-name">
           <strong>{title}</strong>
           <span>
-            Локальный проект <i /> v0.6.0
+            {edited.current ? "Есть несохранённые изменения" : "Локальный проект"}
           </span>
         </div>
         <div className="header-actions">
-          <Account />
+          {!staticEditor && <Account />}
           <button onClick={() => setModal("new")} disabled={busy}>
             Новый холст
           </button>
           <button onClick={() => input.current?.click()} disabled={busy}>
-            Открыть файл
+            Открыть
           </button>
+          <button onClick={() => setModal("save")} disabled={!d || busy}>Сохранить проект</button>
           <button
             className="primary"
-            onClick={() => { if (doc.current) setExportSize({ w: doc.current.width, h: doc.current.height }); setModal("export"); }}
+            onClick={() => {
+              if (!d) return;
+              setExportName(title);
+              setExportSize({ w: d.width, h: d.height });
+              setModal("export");
+            }}
             disabled={busy}
           >
             Экспорт <span>↗</span>
           </button>
+          <button className="settings-button" aria-label="Настройки" title="Настройки" onClick={() => setModal("settings")}>⚙</button>
         </div>
       </header>
       <div className="options">
@@ -486,7 +578,7 @@ export default function App() {
           <span className="eyebrow">ИНСТРУМЕНТ</span>{" "}
           <strong>{tools.find((t) => t.id === tool)?.name}</strong>
         </div>
-        <label>
+        {["brush", "eraser", "text", "line", "rectangle", "ellipse"].includes(tool) && <label>
           Размер{" "}
           <input
             aria-label="Размер инструмента"
@@ -497,8 +589,8 @@ export default function App() {
             onChange={(e) => setSize(+e.target.value)}
           />
           <b>{size} px</b>
-        </label>
-        <label className="color-label">
+        </label>}
+        {!["move", "eraser", "crop"].includes(tool) && <label className="color-label">
           Цвет{" "}
           <input
             aria-label="Цвет"
@@ -506,7 +598,27 @@ export default function App() {
             value={color}
             onChange={(e) => setColor(e.target.value)}
           />
-        </label>
+        </label>}
+        {tool === "brush" && (
+          <label>Кисть
+            <select value={brush} onChange={(e) => setBrush(e.target.value as typeof brush)}>
+              <option value="round">Круглая</option>
+              <option value="pencil">Карандаш</option>
+              <option value="marker">Маркер</option>
+              <option value="glow">Свечение</option>
+            </select>
+          </label>
+        )}
+        {tool === "fill" && <label>Допуск
+          <input type="range" min="0" max="120" value={tolerance} onChange={(e) => setTolerance(+e.target.value)} />
+          <output>{tolerance}</output>
+        </label>}
+        {(tool === "rectangle" || tool === "ellipse") && <label>
+          <input type="checkbox" checked={solid} onChange={(e) => setSolid(e.target.checked)} /> Залитая фигура
+        </label>}
+        {tool === "gradient" && <label>Конечный цвет
+          <input type="color" value={secondary} onChange={(e) => setSecondary(e.target.value)} />
+        </label>}
         {tool === "text" && (
           <input
             aria-label="Текст надписи"
@@ -604,7 +716,7 @@ export default function App() {
               Открыть демо ↗
             </button>
           </div>
-          <div className="canvas-scroll" ref={viewport}>
+          <div className="canvas-scroll" ref={viewport} data-grid={settings.grid}>
             <canvas
               ref={canvas}
               style={{
@@ -614,6 +726,12 @@ export default function App() {
               onPointerDown={down}
               onPointerMove={(e) => {
                 if (e.pointerId !== pointer.current) return;
+                if (shapeStart.current && d) {
+                  const shape = shapeStart.current;
+                  d.render(e.currentTarget);
+                  paintShape(e.currentTarget.getContext("2d")!, shape.tool, shape.point, point(e), color, secondary, size, solid);
+                  return;
+                }
                 if (cropStart.current && d) {
                   const p = point(e),
                     start = cropStart.current,
@@ -649,6 +767,7 @@ export default function App() {
               onPointerCancel={finish}
               onLostPointerCapture={finish}
             />
+            {settings.guides && <div className="canvas-guides" style={displaySize} aria-hidden="true" />}
             {tool === "crop" && d && (
               <div
                 className="crop-overlay"
@@ -713,9 +832,28 @@ export default function App() {
           </div>
         </main>
         <aside>
-          <div className="properties">
-            <span className="eyebrow">ФИЛЬТРЫ И ЭФФЕКТЫ</span>
-            <p>Для активного слоя. Любое действие можно отменить.</p>
+          <section className="properties palette-panel" aria-label="Художественная палитра">
+            <div className="palette-heading">
+              <h2>Палитра</h2>
+              <label className="selected-paint">
+                <input aria-label="Текущая краска" type="color" value={color} onChange={(e) => setColor(e.target.value)} />
+                <span>{color.toUpperCase()}</span>
+              </label>
+            </div>
+            <select aria-label="Художественная палитра" value={palette} onChange={(e) => setPalette(e.target.value as typeof palette)}>
+              {Object.keys(palettes).map((name) => <option key={name}>{name}</option>)}
+            </select>
+            <div className="swatches">
+              {palettes[palette].map((paint) => (
+                <button key={paint} style={{ backgroundColor: paint }} title={paint}
+                  aria-label={`Выбрать краску ${paint}`} aria-pressed={paint === color}
+                  onClick={() => setColor(paint)} />
+              ))}
+            </div>
+          </section>
+          <details className="properties effects-panel">
+            <summary>Фильтры и эффекты</summary>
+            <div className="details-body">
             <div className="preset-buttons">
               {presets.map((preset) => (
                 <button
@@ -810,11 +948,8 @@ export default function App() {
                 Отразить ↕
               </button>
             </div>
-          </div>
-          <div className="aside-title">
-            <span>РАБОЧАЯ ОБЛАСТЬ</span>
-            <span>◧</span>
-          </div>
+            </div>
+          </details>
           <div className="tabs">
             <button
               className={tab === "layers" ? "selected" : ""}
@@ -1038,7 +1173,7 @@ export default function App() {
         hidden
         ref={input}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif,image/avif"
+        accept=".wps,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif,image/avif"
         onChange={(e) => void load(e.target.files?.[0])}
       />
       {modal && (
@@ -1072,6 +1207,10 @@ export default function App() {
                 ? "Начнём с чистого холста"
                 : modal === "resize"
                   ? "Изменить размер холста"
+                : modal === "settings"
+                  ? "Настройки редактора"
+                : modal === "save"
+                  ? "Сохранить многослойный проект"
                 : modal === "export"
                   ? "Готово к публикации"
                   : "Свет и цвет"}
@@ -1081,7 +1220,40 @@ export default function App() {
                 {error}
               </p>
             )}
-            {modal === "new" || modal === "resize" ? (
+            {modal === "settings" ? (
+              <>
+                <label>Оформление
+                  <select aria-label="Оформление" value={settings.theme} onChange={(e) => setSettings({ ...settings, theme: e.target.value })}>
+                    <option value="dark">Тёмное</option>
+                    <option value="light">Светлое</option>
+                  </select>
+                </label>
+                <label className="inline-check"><input type="checkbox" checked={settings.grid}
+                  onChange={(e) => setSettings({ ...settings, grid: e.target.checked })} /> Сетка рабочей области</label>
+                <label className="inline-check"><input type="checkbox" checked={settings.guides}
+                  onChange={(e) => setSettings({ ...settings, guides: e.target.checked })} /> Направляющие по центру холста</label>
+                <button className="primary wide" onClick={() => setModal(null)}>Готово</button>
+              </>
+            ) : modal === "save" ? (
+              <>
+                <p>Файл .wps хранит пиксели, имена, порядок, видимость и непрозрачность всех слоёв. Чтобы продолжить работу, выберите «Открыть» и укажите этот файл.</p>
+                <label>Название проекта
+                  <input value={title} maxLength={100} onChange={(e) => {
+                    setTitle(e.target.value);
+                    edited.current = true;
+                  }} />
+                </label>
+                <button className="primary wide" onClick={() => safe(() => {
+                  const name = title.trim() || "Без названия";
+                  const blob = saveProject(d!, name);
+                  download(blob, `${name.replace(/[<>:"/\\|?*]/g, "_")}.wps`);
+                  setTitle(name);
+                  edited.current = false;
+                  setMessage("Файл проекта подготовлен к скачиванию");
+                  setModal(null);
+                })}>Скачать проект .wps</button>
+              </>
+            ) : modal === "new" || modal === "resize" ? (
               <>
                 <p>До {MAX_SIDE} px по каждой стороне и до 8 Мп. {modal === "resize" && "Все слои масштабируются вместе с холстом."}</p>
                 <label>
@@ -1161,9 +1333,9 @@ export default function App() {
                   Имя файла
                   <input
                     autoFocus
-                    value={title}
+                    value={exportName}
                     maxLength={100}
-                    onChange={(e) => setTitle(e.target.value)}
+                    onChange={(e) => setExportName(e.target.value)}
                   />
                 </label>
                 <label>

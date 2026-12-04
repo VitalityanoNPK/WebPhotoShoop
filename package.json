@@ -1,13 +1,14 @@
 {
   "name": "webphotoshoop",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "tsc --noEmit && vite build",
     "start": "node server/index.mjs",
-    "test": "tsx --test tests/*.test.ts tests/*.test.mjs"
+    "test": "tsx --test tests/*.test.ts tests/*.test.mjs",
+    "build:portable": "npm run build && node scripts/build-portable.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",
