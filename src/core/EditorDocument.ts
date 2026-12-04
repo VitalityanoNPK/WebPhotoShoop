@@ -1,9 +1,17 @@
+export type LayerMask = {
+  points: { x: number; y: number }[];
+  inverted: boolean;
+  enabled: boolean;
+};
+type ProjectPoint = LayerMask["points"][number];
+
 export type Layer = {
   id: string;
   name: string;
   visible: boolean;
   opacity: number;
   canvas: HTMLCanvasElement;
+  mask?: LayerMask;
 };
 export type Snapshot = {
   width: number;
@@ -52,6 +60,24 @@ export function copyCanvas(source: HTMLCanvasElement) {
   c.getContext("2d")!.drawImage(source, 0, 0);
   return c;
 }
+function drawLayer(ctx: CanvasRenderingContext2D, layer: Layer, dx = 0, dy = 0) {
+  ctx.save();
+  ctx.translate(dx, dy);
+  ctx.globalAlpha = layer.opacity;
+  if (layer.mask?.enabled) {
+    ctx.beginPath();
+    if (layer.mask.inverted) ctx.rect(-dx, -dy, ctx.canvas.width, ctx.canvas.height);
+    layer.mask.points.forEach(({ x, y }, i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.closePath();
+    ctx.clip("evenodd");
+  }
+  ctx.drawImage(layer.canvas, 0, 0);
+  ctx.restore();
+}
+
+function mapMask(layer: Layer, transform: (point: ProjectPoint) => ProjectPoint) {
+  if (layer.mask) layer.mask = { ...layer.mask, points: layer.mask.points.map(transform) };
+}
 export class EditorDocument {
   width: number;
   height: number;
@@ -79,7 +105,7 @@ export class EditorDocument {
     const c = document.createElement("canvas");
     c.width = this.width;
     c.height = this.height;
-    const layer = {
+    const layer: Layer = {
       id: createLayerId(),
       name,
       visible: true,
@@ -102,6 +128,7 @@ export class EditorDocument {
     layer.canvas.getContext("2d")!.drawImage(source.canvas, 0, 0);
     layer.visible = source.visible;
     layer.opacity = source.opacity;
+    layer.mask = source.mask;
     this.layers.pop();
     this.layers.splice(this.layers.indexOf(source) + 1, 0, layer);
   }
@@ -115,11 +142,9 @@ export class EditorDocument {
     canvas.width = this.width;
     canvas.height = this.height;
     const ctx = canvas.getContext("2d")!;
-    ctx.globalAlpha = lower.opacity;
-    ctx.drawImage(lower.canvas, 0, 0);
-    ctx.globalAlpha = upper.opacity;
-    ctx.drawImage(upper.canvas, 0, 0);
-    this.layers.splice(index - 1, 2, { ...lower, canvas, opacity: 1 });
+    drawLayer(ctx, lower);
+    drawLayer(ctx, upper);
+    this.layers.splice(index - 1, 2, { ...lower, canvas, opacity: 1, mask: undefined });
     this.activeId = lower.id;
   }
   resize(width: number, height: number) {
@@ -131,7 +156,9 @@ export class EditorDocument {
       canvas.width = width;
       canvas.height = height;
       canvas.getContext("2d")!.drawImage(layer.canvas, 0, 0, width, height);
-      return { ...layer, canvas };
+      const resized = { ...layer, canvas };
+      mapMask(resized, ({ x, y }) => ({ x: x * width / this.width, y: y * height / this.height }));
+      return resized;
     });
     this.width = width;
     this.height = height;
@@ -142,15 +169,15 @@ export class EditorDocument {
     if (i < 0 || j < 0 || j >= this.layers.length) return;
     [this.layers[i], this.layers[j]] = [this.layers[j], this.layers[i]];
   }
-  render(target: HTMLCanvasElement) {
+  render(target: HTMLCanvasElement, preview?: { id: string; dx: number; dy: number }) {
     if (target.width !== this.width) target.width = this.width;
     if (target.height !== this.height) target.height = this.height;
     const ctx = target.getContext("2d")!;
     ctx.clearRect(0, 0, this.width, this.height);
     for (const l of this.layers) {
       if (!l.visible) continue;
-      ctx.globalAlpha = l.opacity;
-      ctx.drawImage(l.canvas, 0, 0);
+      if (preview?.id === l.id) drawLayer(ctx, l, preview.dx, preview.dy);
+      else drawLayer(ctx, l);
     }
     ctx.globalAlpha = 1;
   }
@@ -180,6 +207,7 @@ export class EditorDocument {
       x.rotate(Math.PI / 2);
       x.drawImage(l.canvas, 0, 0);
       l.canvas = c;
+      mapMask(l, ({ x, y }) => ({ x: this.width - y, y: x }));
     }
   }
   flip(axis: "horizontal" | "vertical") {
@@ -197,6 +225,8 @@ export class EditorDocument {
       }
       x.drawImage(layer.canvas, 0, 0);
       layer.canvas = c;
+      mapMask(layer, ({ x, y }) => axis === "horizontal"
+        ? { x: this.width - x, y } : { x, y: this.height - y });
     }
   }
   crop(x: number, y: number, w: number, h: number) {
@@ -209,9 +239,39 @@ export class EditorDocument {
       c.height = h;
       c.getContext("2d")!.drawImage(l.canvas, x, y, w, h, 0, 0, w, h);
       l.canvas = c;
+      mapMask(l, (point) => ({ x: point.x - x, y: point.y - y }));
     }
     this.width = w;
     this.height = h;
+  }
+  maskSelection(x: number, y: number, w: number, h: number, inverted: boolean) {
+    if (![x, y, w, h].every(Number.isInteger) || x < 0 || y < 0 ||
+        w < 1 || h < 1 || x + w > this.width || y + h > this.height)
+      throw new Error("Выберите непустую область внутри холста.");
+    this.active.mask = {
+      enabled: true, inverted,
+      points: [{ x, y }, { x: x + w, y }, { x: x + w, y: y + h }, { x, y: y + h }],
+    };
+  }
+  transformLayer(id: string, dx: number, dy: number, percent: number, angle: number) {
+    if (![dx, dy, percent, angle].every(Number.isFinite) || percent < 5 || percent > 400 ||
+        Math.abs(dx) > this.width || Math.abs(dy) > this.height || Math.abs(angle) > 360)
+      throw new Error("Проверьте смещение, масштаб 5–400% и угол от −360° до 360°.");
+    const layer = this.layers.find((item) => item.id === id);
+    if (!layer) throw new Error("Слой не найден.");
+    const canvas = document.createElement("canvas");
+    canvas.width = this.width;
+    canvas.height = this.height;
+    const ctx = canvas.getContext("2d")!;
+    const cx = this.width / 2, cy = this.height / 2;
+    ctx.translate(cx + dx, cy + dy);
+    ctx.rotate(angle * Math.PI / 180);
+    ctx.scale(percent / 100, percent / 100);
+    ctx.translate(-cx, -cy);
+    ctx.drawImage(layer.canvas, 0, 0);
+    const matrix = ctx.getTransform();
+    mapMask(layer, ({ x, y }) => matrix.transformPoint({ x, y }));
+    layer.canvas = canvas;
   }
 }
 export class History<T> {

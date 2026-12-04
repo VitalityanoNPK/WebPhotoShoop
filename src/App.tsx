@@ -14,13 +14,16 @@ import { encodeBmp } from "./core/exportFormats";
 import { fillArea, paintShape, palettes, type Point, type Shape } from "./core/paint";
 import { openProject, saveProject } from "./core/project";
 import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
-type Tool = "move" | "brush" | "eraser" | "text" | "crop" | "picker" | "fill" | Shape;
+import { captureFrame, comparisonCard, type ComparisonFrame } from "./core/comparison";
+type Tool = "move" | "translate" | "brush" | "eraser" | "text" | "crop" | "selection" | "picker" | "fill" | Shape;
 const tools: { id: Tool; icon: string; name: string; key: string }[] = [
   { id: "move", icon: "↖", name: "Просмотр", key: "V" },
+  { id: "translate", icon: "✥", name: "Перемещение слоя", key: "P" },
   { id: "brush", icon: "✎", name: "Кисть", key: "B" },
   { id: "eraser", icon: "▱", name: "Ластик", key: "E" },
   { id: "text", icon: "T", name: "Текст", key: "T" },
   { id: "crop", icon: "⌗", name: "Обрезка", key: "C" },
+  { id: "selection", icon: "⬚", name: "Выделение и маска", key: "M" },
   { id: "picker", icon: "◈", name: "Пипетка", key: "I" },
   { id: "fill", icon: "◩", name: "Заливка", key: "G" },
   { id: "line", icon: "╱", name: "Линия", key: "L" },
@@ -63,7 +66,11 @@ export default function App() {
     [welcome, setWelcome] = useState(true),
     [message, setMessage] = useState("Готово к работе"),
     [busy, setBusy] = useState(false),
-    [modal, setModal] = useState<"new" | "resize" | "export" | "adjust" | "settings" | "save" | null>(null),
+    [modal, setModal] = useState<"new" | "resize" | "export" | "adjust" | "settings" | "save" | "transform" | "comparison" | null>(null),
+    [transform, setTransform] = useState({ dx: 0, dy: 0, scale: 100, angle: 0 }),
+    [before, setBefore] = useState<ComparisonFrame>(),
+    [frames, setFrames] = useState<ComparisonFrame[]>([]),
+    [frameName, setFrameName] = useState(""),
     [title, setTitle] = useState("Без названия"),
     [text, setText] = useState("Новый взгляд"),
     [format, setFormat] = useState("image/png"),
@@ -82,7 +89,13 @@ export default function App() {
   const [error, setError] = useState("");
   const [menu, setMenu] = useState<MenuState | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  const resetComparison = (current: EditorDocument) => {
+    setBefore(captureFrame(current, "До"));
+    setFrames([]);
+    setFrameName("");
+  };
   const drawing = useRef(false),
+    moveStart = useRef<{ id: string; point: Point } | null>(null),
     shapeStart = useRef<{ point: Point; tool: Shape } | null>(null),
     pointer = useRef<number | null>(null),
     cropStart = useRef<{ x: number; y: number } | null>(null),
@@ -134,6 +147,7 @@ export default function App() {
     doc.current = new EditorDocument();
     history.current.clear();
     history.current.push(doc.current.snapshot("Холст создан"));
+    resetComparison(doc.current);
     refresh();
   }, []);
   useEffect(() => {
@@ -230,6 +244,7 @@ export default function App() {
         doc.current = project.doc;
         history.current.clear();
         history.current.push(project.doc.snapshot("Проект открыт"));
+        resetComparison(project.doc);
         setCropBox({ x: 0, y: 0, w: project.doc.width, h: project.doc.height });
         setTitle(project.title);
         setZoom(0);
@@ -265,6 +280,7 @@ export default function App() {
         doc.current = next;
         history.current.clear();
         history.current.push(next.snapshot("Изображение открыто"));
+        resetComparison(next);
         setCropBox({ x: 0, y: 0, w: bitmap.width, h: bitmap.height });
         setTitle(file.name.replace(/\.[^.]+$/, "").slice(0, 100));
         setZoom(0);
@@ -352,6 +368,7 @@ export default function App() {
       setCropBox({ x: 0, y: 0, w: d.width, h: d.height });
       history.current.clear();
       history.current.push(d.snapshot("Демо открыто"));
+      resetComparison(d);
       setTitle("Тёплый горизонт");
       setZoom(0);
       setWelcome(false);
@@ -401,8 +418,14 @@ export default function App() {
         setMessage(`Выбран цвет ${hex}`);
         return;
       }
-      if (tool !== "crop" && !doc.current.active.visible)
+      if (tool !== "crop" && tool !== "selection" && !doc.current.active.visible)
         throw new Error("Слой скрыт. Включите видимость, чтобы рисовать.");
+      if (tool === "translate") {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        pointer.current = e.pointerId;
+        moveStart.current = { id: doc.current.activeId, point: p };
+        return;
+      }
       if (isShape(tool)) {
         e.currentTarget.setPointerCapture(e.pointerId);
         pointer.current = e.pointerId;
@@ -419,7 +442,7 @@ export default function App() {
         }
         return;
       }
-      if (tool === "crop") {
+      if (tool === "crop" || tool === "selection") {
         const start = {
           x: Math.max(0, Math.min(doc.current.width - 1, Math.floor(p.x))),
           y: Math.max(0, Math.min(doc.current.height - 1, Math.floor(p.y))),
@@ -445,10 +468,29 @@ export default function App() {
         stroke(p, p);
       }
     });
+  const layerOffset = (event: PE<HTMLCanvasElement>, start: Point) => {
+    const end = point(event);
+    const { width, height } = doc.current!;
+    return {
+      dx: Math.max(-width, Math.min(width, Math.round(end.x - start.x))),
+      dy: Math.max(-height, Math.min(height, Math.round(end.y - start.y))),
+    };
+  };
   const finish = (event: PE<HTMLCanvasElement>) => {
     if (event.pointerId !== pointer.current) return;
     pointer.current = null;
     cropStart.current = null;
+    const moving = moveStart.current;
+    moveStart.current = null;
+    if (moving) {
+      const { dx, dy } = layerOffset(event, moving.point);
+      if (event.type === "pointerup" && (dx || dy)) {
+        safe(() => {
+          doc.current!.transformLayer(moving.id, dx, dy, 100, 0);
+          commit("Слой перемещён");
+        });
+      } else refresh();
+    }
     const shape = shapeStart.current;
     shapeStart.current = null;
     if (shape) {
@@ -568,13 +610,21 @@ export default function App() {
     { label: "Вписать холст", run: () => setZoom(0) },
     { label: "Масштаб 100%", run: () => setZoom(100) },
     { label: "Открыть изображение как слой", run: () => layerInput.current?.click() },
+    { label: "Карточка «До / После»", run: () => setModal("comparison") },
     { label: "Отменить действие", run: undo, disabled: !history.current.canUndo },
     { label: "Повторить действие", run: redo, disabled: !history.current.canRedo },
   ];
+  const openTransform = (id: string) => {
+    d!.activeId = id;
+    refresh();
+    setTransform({ dx: 0, dy: 0, scale: 100, angle: 0 });
+    setModal("transform");
+  };
   const layerItems = (id: string): MenuItem[] => {
     const index = d!.layers.findIndex((layer) => layer.id === id);
     const layer = d!.layers[index];
     return [
+      { label: "Трансформировать слой", run: () => openTransform(id) },
       { label: "Переименовать", run: () => {
         d!.activeId = id;
         refresh();
@@ -590,6 +640,16 @@ export default function App() {
       }) },
       { label: "Объединить с нижним", disabled: !layer.visible || !d!.layers[index - 1]?.visible,
         run: () => safe(() => { d!.mergeDown(id); commit("Слои объединены"); }) },
+      ...(layer.mask ? [
+        { label: layer.mask.enabled ? "Выключить маску" : "Включить маску", run: () => {
+          layer.mask = { ...layer.mask!, enabled: !layer.mask!.enabled };
+          commit("Состояние маски изменено");
+        } },
+        { label: "Удалить маску", run: () => {
+          layer.mask = undefined;
+          commit("Маска удалена");
+        } },
+      ] : []),
       { label: "Очистить пиксели слоя", run: () => safe(() => {
         layer.canvas.getContext("2d")!.clearRect(0, 0, d!.width, d!.height);
         commit("Слой очищен");
@@ -666,7 +726,7 @@ export default function App() {
           />
           <b>{size} px</b>
         </label>}
-        {!["move", "eraser", "crop"].includes(tool) && <label className="color-label">
+        {!["move", "translate", "eraser", "crop", "selection"].includes(tool) && <label className="color-label">
           Цвет{" "}
           <input
             aria-label="Цвет"
@@ -805,11 +865,15 @@ export default function App() {
               onContextMenu={(event) => showMenu(event, "Действия с холстом", canvasItems)}
               style={{
                 ...displaySize,
-                cursor: tool === "move" ? "default" : "crosshair",
+                cursor: tool === "move" ? "default" : tool === "translate" ? "move" : "crosshair",
               }}
               onPointerDown={down}
               onPointerMove={(e) => {
                 if (e.pointerId !== pointer.current) return;
+                if (moveStart.current && d) {
+                  d.render(e.currentTarget, { id: moveStart.current.id, ...layerOffset(e, moveStart.current.point) });
+                  return;
+                }
                 if (shapeStart.current && d) {
                   const shape = shapeStart.current;
                   d.render(e.currentTarget);
@@ -852,7 +916,7 @@ export default function App() {
               onLostPointerCapture={finish}
             />
             {settings.guides && <div className="canvas-guides" style={displaySize} aria-hidden="true" />}
-            {tool === "crop" && d && (
+            {(tool === "crop" || tool === "selection") && d && (
               <div
                 className="crop-overlay"
                 aria-hidden="true"
@@ -1087,6 +1151,7 @@ export default function App() {
                             {l.id === d.activeId
                               ? "Активный слой"
                               : "Растровый слой"}
+                            {l.mask && (l.mask.enabled ? " · маска" : " · маска выкл.")}
                           </small>
                         </span>
                       </button>
@@ -1131,6 +1196,8 @@ export default function App() {
               </div>
               <div className="properties">
                 <span className="eyebrow">СВОЙСТВА СЛОЯ</span>
+                <div className="row"><button disabled={!d || busy}
+                  onClick={() => openTransform(d!.activeId)}>Трансформация слоя</button></div>
                 <label>
                   Название{" "}
                   <input
@@ -1204,9 +1271,9 @@ export default function App() {
               ))}
             </ol>
           )}
-          {tool === "crop" && (
+          {(tool === "crop" || tool === "selection") && (
             <div className="properties crop-properties">
-              <span className="eyebrow">ОБРЕЗКА В ПИКСЕЛЯХ</span>
+              <span className="eyebrow">{tool === "crop" ? "ОБРЕЗКА В ПИКСЕЛЯХ" : "ВЫДЕЛЕНИЕ В ПИКСЕЛЯХ"}</span>
               {(["x", "y", "w", "h"] as const).map((k) => (
                 <label key={k}>
                   {{ x: "Слева", y: "Сверху", w: "Ширина", h: "Высота" }[k]}
@@ -1229,7 +1296,17 @@ export default function App() {
                   />
                 </label>
               ))}
-              <button
+              {tool === "selection" ? (
+                <div className="preset-buttons">
+                  {[false, true].map((inverted) => (
+                    <button className={inverted ? "" : "primary"} key={String(inverted)}
+                      onClick={() => safe(() => {
+                        d!.maskSelection(cropBox.x, cropBox.y, cropBox.w, cropBox.h, inverted);
+                        commit("Маска создана");
+                      })}>{inverted ? "Скрыть выделенное" : "Оставить выделенное"}</button>
+                  ))}
+                </div>
+              ) : <button
                 className="primary"
                 onClick={() =>
                   safe(() => {
@@ -1240,7 +1317,7 @@ export default function App() {
                 }
               >
                 Применить обрезку
-              </button>
+              </button>}
             </div>
           )}
           <div className="tip">
@@ -1306,6 +1383,10 @@ export default function App() {
                   ? "Настройки редактора"
                 : modal === "save"
                   ? "Сохранить многослойный проект"
+                : modal === "transform"
+                  ? "Трансформация слоя"
+                : modal === "comparison"
+                  ? "Карточка «До / После»"
                 : modal === "export"
                   ? "Готово к публикации"
                   : "Свет и цвет"}
@@ -1315,7 +1396,50 @@ export default function App() {
                 {error}
               </p>
             )}
-            {modal === "settings" ? (
+            {modal === "transform" ? (
+              <>
+                <p>Поворот и масштабирование выполняются относительно центра холста. Пиксели, вышедшие за границы, обрезаются. Действие можно отменить.</p>
+                {([
+                  ["dx", "Смещение X, px", -(d?.width ?? 0), d?.width ?? 0],
+                  ["dy", "Смещение Y, px", -(d?.height ?? 0), d?.height ?? 0],
+                  ["scale", "Масштаб, %", 5, 400],
+                  ["angle", "Поворот, °", -360, 360],
+                ] as const).map(([key, label, min, max]) => (
+                  <label key={key}>{label}<input type="number" min={min} max={max}
+                    value={transform[key]} onChange={(e) => setTransform({ ...transform, [key]: +e.target.value })} /></label>
+                ))}
+                <button className="primary wide" onClick={() => safe(() => {
+                  d!.transformLayer(d!.activeId, transform.dx, transform.dy, transform.scale, transform.angle);
+                  commit("Слой трансформирован");
+                  setModal(null);
+                })}>Применить трансформацию</button>
+              </>
+            ) : modal === "comparison" ? (
+              <>
+                <p>Исходный кадр берётся из начала работы. Добавьте до пяти этапов, которые хотите показать. При скачивании карточка автоматически добавит текущий результат.</p>
+                <button onClick={() => safe(() => {
+                  setBefore(captureFrame(d!, "До"));
+                  setMessage("Кадр «До» обновлён");
+                })}>Использовать текущий вид как «До»</button>
+                {before && <img className="comparison-thumb" src={before.png} alt="Кадр «До»" />}
+                <label>Название этапа<input maxLength={70} value={frameName} onChange={(e) => setFrameName(e.target.value)} /></label>
+                <button disabled={frames.length >= 5} onClick={() => safe(() => {
+                  setFrames([...frames, captureFrame(d!, frameName.trim() || `Этап ${frames.length + 1}`)]);
+                  setFrameName("");
+                })}>Добавить текущий этап</button>
+                {frames.length > 0 && <ul className="comparison-frames">{frames.map((frame, i) => (
+                  <li key={i}><span>{frame.title}</span><button aria-label={`Убрать этап ${i + 1}`}
+                    onClick={() => setFrames(frames.filter((_, index) => index !== i))}>×</button></li>
+                ))}</ul>}
+                <button className="primary wide" disabled={!before} onClick={() => safe(() => {
+                  const after = captureFrame(d!, "После");
+                  const name = title.trim() || "Сравнение";
+                  download(comparisonCard(name, before!, [after, ...frames]), `${name.replace(/[<>:"/\\|?*]/g, "_")}-сравнение.html`);
+                  setMessage("Карточка «До / После» готова");
+                  setModal(null);
+                })}>Скачать HTML-карточку</button>
+              </>
+            ) : modal === "settings" ? (
               <>
                 <label>Оформление
                   <select aria-label="Оформление" value={settings.theme} onChange={(e) => setSettings({ ...settings, theme: e.target.value })}>
@@ -1399,6 +1523,7 @@ export default function App() {
                       history.current.push(
                         doc.current.snapshot("Холст создан"),
                       );
+                      resetComparison(doc.current);
                       setCropBox({
                         x: 0,
                         y: 0,
@@ -1420,6 +1545,7 @@ export default function App() {
               </>
             ) : modal === "export" ? (
               <>
+                <button onClick={() => setModal("comparison")}>Сделать карточку «До / После»</button>
                 <p>
                   Выберите формат и размеры файла. JPEG и WebP уменьшаются при снижении качества; GIF импортируется как один кадр.
                   Скрытые слои не попадут в файл.

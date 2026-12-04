@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fillArea } from "../src/core/paint";
 import { parseProject } from "../src/core/project";
+import { comparisonCard } from "../src/core/comparison";
 
 test("Заливка не пересекает границу и учитывает прозрачность", () => {
   const source = [
@@ -15,6 +16,19 @@ test("Заливка не пересекает границу и учитыва�
     180, 90, 45, 255, 0, 0, 0, 255, 0, 0, 0, 0,
   ]);
   assert.equal(fillArea(pixels, { x: 0, y: 0 }, [180, 90, 45, 255]), false);
+});
+
+test("Карточка сравнения экранирует пользовательские названия", async () => {
+  const frame = {
+    title: '<img src=x onerror="example()">',
+    png: "data:image/png;base64,",
+    width: 10,
+    height: 10,
+  };
+  const html = await comparisonCard("<Работа>", frame, [frame]).text();
+  assert.match(html, /&lt;Работа&gt;/);
+  assert.match(html, /&lt;img src=x onerror=&quot;example\(\)&quot;&gt;/);
+  assert.doesNotMatch(html, /<img src=x/);
 });
 
 test("Проект проверяет версию, размер и свойства слоёв до декодирования", () => {

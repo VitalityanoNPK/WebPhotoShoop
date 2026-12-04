@@ -921,6 +921,18 @@ footer [role="status"] {
 }
 .stage-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .gradient-options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.comparison-thumb {
+  display: block;
+  margin-top: 12px;
+  max-width: 100%;
+  max-height: 120px;
+  object-fit: contain;
+  background: var(--surface);
+}
+.comparison-frames { padding: 0; list-style: none; }
+.comparison-frames li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.comparison-frames span { overflow-wrap: anywhere; }
+.comparison-thumb ~ .wide { margin-top: 12px; }
 .stage-actions button:last-child, .app .more-button {
   min-width: 34px;
   min-height: 34px;
