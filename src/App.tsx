@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, PointerEvent as PE } from "react";
+import { useCallback, useEffect, useRef, useState, PointerEvent as PE, type MouseEvent } from "react";
 import {
   EditorDocument,
   History,
@@ -13,6 +13,7 @@ import { Account } from "./Account";
 import { encodeBmp } from "./core/exportFormats";
 import { fillArea, paintShape, palettes, type Point, type Shape } from "./core/paint";
 import { openProject, saveProject } from "./core/project";
+import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
 type Tool = "move" | "brush" | "eraser" | "text" | "crop" | "picker" | "fill" | Shape;
 const tools: { id: Tool; icon: string; name: string; key: string }[] = [
   { id: "move", icon: "↖", name: "Просмотр", key: "V" },
@@ -44,7 +45,9 @@ export default function App() {
     history = useRef(new History<Snapshot>(8)),
     canvas = useRef<HTMLCanvasElement>(null),
     viewport = useRef<HTMLDivElement>(null),
-    input = useRef<HTMLInputElement>(null);
+    input = useRef<HTMLInputElement>(null),
+    layerInput = useRef<HTMLInputElement>(null),
+    layerName = useRef<HTMLInputElement>(null);
   const [revision, bump] = useState(0),
     [tool, setTool] = useState<Tool>("move"),
     [color, setColor] = useState("#c6fa68"),
@@ -77,6 +80,8 @@ export default function App() {
     [dimensions, setDimensions] = useState({ w: 1200, h: 800 }),
     [cropBox, setCropBox] = useState({ x: 0, y: 0, w: 1200, h: 800 });
   const [error, setError] = useState("");
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const drawing = useRef(false),
     shapeStart = useRef<{ point: Point; tool: Shape } | null>(null),
     pointer = useRef<number | null>(null),
@@ -173,7 +178,7 @@ export default function App() {
       if (
         (e.target instanceof HTMLElement &&
           (e.target.isContentEditable || e.target.matches("input,textarea,select"))) ||
-        busy || pointer.current !== null ||
+        busy || pointer.current !== null || menu ||
         modal ||
         document.querySelector("dialog[open]")
       )
@@ -210,9 +215,9 @@ export default function App() {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30_000);
   };
-  const load = async (file?: File) => {
+  const load = async (file?: File, asLayer = false) => {
     if (!file || busy || pointer.current !== null) return;
-    if (edited.current && !window.confirm("Заменить текущую работу?")) {
+    if (!asLayer && edited.current && !window.confirm("Заменить текущую работу?")) {
       if (input.current) input.current.value = "";
       return;
     }
@@ -220,7 +225,7 @@ export default function App() {
     const projectFile = /\.wps$/i.test(file.name);
     setMessage(projectFile ? "Открываем проект…" : "Открываем изображение…");
     try {
-      if (projectFile) {
+      if (projectFile && !asLayer) {
         const project = await openProject(file);
         doc.current = project.doc;
         history.current.clear();
@@ -241,6 +246,19 @@ export default function App() {
         throw new Error("Файл слишком большой. Допустимо до 20 МБ.");
       const bitmap = await createImageBitmap(file);
       try {
+        if (asLayer && doc.current) {
+          validateSize(bitmap.width, bitmap.height);
+          const current = doc.current;
+          const fit = Math.min(1, current.width / bitmap.width, current.height / bitmap.height);
+          const w = Math.max(1, Math.round(bitmap.width * fit));
+          const h = Math.max(1, Math.round(bitmap.height * fit));
+          const name = file.name.replace(/\.[^.]+$/, "").slice(0, 60) || "Изображение";
+          const layer = current.addLayer(name);
+          layer.canvas.getContext("2d")!.drawImage(bitmap, Math.floor((current.width - w) / 2), Math.floor((current.height - h) / 2), w, h);
+          setTab("layers");
+          commit("Изображение добавлено новым слоем");
+          return;
+        }
         const next = new EditorDocument(bitmap.width, bitmap.height);
         next.active.name = "Исходное изображение";
         next.active.canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
@@ -266,6 +284,7 @@ export default function App() {
     } finally {
       setBusy(false);
       if (input.current) input.current.value = "";
+      if (layerInput.current) layerInput.current.value = "";
     }
   };
   useEffect(() => {
@@ -536,6 +555,63 @@ export default function App() {
     Math.max(1, viewSize.h) / (d?.height ?? 800),
   );
   const displaySize = { width: (d?.width ?? 1200) * scale, height: (d?.height ?? 800) * scale };
+  const showMenu = (event: MouseEvent<HTMLElement>, label: string, items: MenuItem[]) => {
+    event.preventDefault();
+    if (!d || busy || pointer.current !== null) return;
+    const anchor = event.currentTarget;
+    const bounds = anchor.getBoundingClientRect();
+    const atCursor = event.type === "contextmenu" && (event.clientX !== 0 || event.clientY !== 0);
+    setMenu({ label, anchor, items, x: atCursor ? event.clientX : bounds.left,
+      y: atCursor ? event.clientY : bounds.bottom + 5 });
+  };
+  const canvasItems: MenuItem[] = [
+    { label: "Вписать холст", run: () => setZoom(0) },
+    { label: "Масштаб 100%", run: () => setZoom(100) },
+    { label: "Открыть изображение как слой", run: () => layerInput.current?.click() },
+    { label: "Отменить действие", run: undo, disabled: !history.current.canUndo },
+    { label: "Повторить действие", run: redo, disabled: !history.current.canRedo },
+  ];
+  const layerItems = (id: string): MenuItem[] => {
+    const index = d!.layers.findIndex((layer) => layer.id === id);
+    const layer = d!.layers[index];
+    return [
+      { label: "Переименовать", run: () => {
+        d!.activeId = id;
+        refresh();
+        requestAnimationFrame(() => { layerName.current?.focus(); layerName.current?.select(); });
+      } },
+      { label: layer.visible ? "Скрыть слой" : "Показать слой", run: () => safe(() => {
+        layer.visible = !layer.visible;
+        commit("Видимость изменена");
+      }) },
+      { label: "Дублировать слой", run: () => safe(() => {
+        d!.duplicateLayer(id);
+        commit("Слой продублирован");
+      }) },
+      { label: "Объединить с нижним", disabled: !layer.visible || !d!.layers[index - 1]?.visible,
+        run: () => safe(() => { d!.mergeDown(id); commit("Слои объединены"); }) },
+      { label: "Очистить пиксели слоя", run: () => safe(() => {
+        layer.canvas.getContext("2d")!.clearRect(0, 0, d!.width, d!.height);
+        commit("Слой очищен");
+      }) },
+    ];
+  };
+  const colorItems = (paint: string): MenuItem[] => [
+    { label: "Сделать основной краской", run: () => setColor(paint) },
+    { label: "Сделать цветом конца градиента", run: () => {
+      setSecondary(paint);
+      setTool("gradient");
+      setMessage(`Конечный цвет градиента: ${paint.toUpperCase()}`);
+    } },
+    { label: "Скопировать HEX", run: async () => {
+      try {
+        await navigator.clipboard.writeText(paint.toUpperCase());
+        setMessage(`Скопирован цвет ${paint.toUpperCase()}`);
+      } catch {
+        setMessage(`Код цвета: ${paint.toUpperCase()}`);
+      }
+    } },
+  ];
   return (
     <div className="app" data-revision={revision} data-theme={settings.theme}>
       <header>
@@ -616,9 +692,12 @@ export default function App() {
         {(tool === "rectangle" || tool === "ellipse") && <label>
           <input type="checkbox" checked={solid} onChange={(e) => setSolid(e.target.checked)} /> Залитая фигура
         </label>}
-        {tool === "gradient" && <label>Конечный цвет
-          <input type="color" value={secondary} onChange={(e) => setSecondary(e.target.value)} />
-        </label>}
+        {tool === "gradient" && <div className="gradient-options">
+          <label>Конечный цвет
+            <input type="color" value={secondary} onChange={(e) => setSecondary(e.target.value)} />
+          </label>
+          <button type="button" onClick={() => { setColor(secondary); setSecondary(color); }}>Поменять цвета</button>
+        </div>}
         {tool === "text" && (
           <input
             aria-label="Текст надписи"
@@ -712,13 +791,18 @@ export default function App() {
             <span>
               {title} <span className="muted">/ RGB · 8 бит</span>
             </span>
-            <button onClick={demo} disabled={busy}>
-              Открыть демо ↗
-            </button>
+            <div className="stage-actions">
+              <button onClick={demo} disabled={busy}>Открыть демо ↗</button>
+              <button aria-label="Действия с холстом" aria-haspopup="menu" disabled={busy}
+                onClick={(event) => showMenu(event, "Действия с холстом", canvasItems)}>⋯</button>
+            </div>
           </div>
           <div className="canvas-scroll" ref={viewport} data-grid={settings.grid}>
             <canvas
               ref={canvas}
+              tabIndex={0}
+              aria-label="Холст"
+              onContextMenu={(event) => showMenu(event, "Действия с холстом", canvasItems)}
               style={{
                 ...displaySize,
                 cursor: tool === "move" ? "default" : "crosshair",
@@ -839,6 +923,8 @@ export default function App() {
                 <input aria-label="Текущая краска" type="color" value={color} onChange={(e) => setColor(e.target.value)} />
                 <span>{color.toUpperCase()}</span>
               </label>
+              <button className="more-button" aria-label="Действия с текущей краской" aria-haspopup="menu"
+                onClick={(event) => showMenu(event, "Действия с краской", colorItems(color))}>⋯</button>
             </div>
             <select aria-label="Художественная палитра" value={palette} onChange={(e) => setPalette(e.target.value as typeof palette)}>
               {Object.keys(palettes).map((name) => <option key={name}>{name}</option>)}
@@ -847,6 +933,7 @@ export default function App() {
               {palettes[palette].map((paint) => (
                 <button key={paint} style={{ backgroundColor: paint }} title={paint}
                   aria-label={`Выбрать краску ${paint}`} aria-pressed={paint === color}
+                  onContextMenu={(event) => showMenu(event, "Действия с краской", colorItems(paint))}
                   onClick={() => setColor(paint)} />
               ))}
             </div>
@@ -972,6 +1059,8 @@ export default function App() {
                     <div
                       className={`layer ${l.id === d.activeId ? "selected" : ""}`}
                       key={l.id}
+                      tabIndex={-1}
+                      onContextMenu={(event) => showMenu(event, "Действия со слоем", layerItems(l.id))}
                     >
                       <button
                         aria-label={`Видимость ${l.name}`}
@@ -1001,6 +1090,8 @@ export default function App() {
                           </small>
                         </span>
                       </button>
+                      <button className="more-button" aria-label={`Действия со слоем ${l.name}`} aria-haspopup="menu"
+                        disabled={busy} onClick={(event) => showMenu(event, "Действия со слоем", layerItems(l.id))}>⋯</button>
                     </div>
                   ))}
               </div>
@@ -1043,6 +1134,7 @@ export default function App() {
                 <label>
                   Название{" "}
                   <input
+                    ref={layerName}
                     aria-label="Название слоя"
                     key={`${d?.activeId}:${d?.active.name}`}
                     defaultValue={d?.active.name ?? ""}
@@ -1163,7 +1255,7 @@ export default function App() {
       </div>
       <footer>
         <span role="status" aria-live="polite" className={busy ? "busy" : ""}>
-          {busy ? "◌" : "●"} {message}
+          <span key={message} className="status-message">{busy ? "◌" : "●"} {message}</span>
         </span>
         <span>
           WebPhotoShoop <span className="muted">/ учебная версия</span>
@@ -1176,6 +1268,9 @@ export default function App() {
         accept=".wps,image/png,image/jpeg,image/webp,image/bmp,image/x-ms-bmp,image/gif,image/avif"
         onChange={(e) => void load(e.target.files?.[0])}
       />
+      <input hidden ref={layerInput} type="file" accept="image/*"
+        onChange={(event) => void load(event.target.files?.[0], true)} />
+      {menu && <ContextMenu menu={menu} close={closeMenu} />}
       {modal && (
         <div
           className="overlay"

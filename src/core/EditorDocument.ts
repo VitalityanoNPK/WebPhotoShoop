@@ -95,14 +95,32 @@ export class EditorDocument {
     this.layers = this.layers.filter((l) => l.id !== id);
     this.activeId = this.layers.at(-1)!.id;
   }
-  duplicateLayer() {
-    const source = this.active;
+  duplicateLayer(id = this.activeId) {
+    const source = this.layers.find((layer) => layer.id === id);
+    if (!source) return;
     const layer = this.addLayer(`${source.name.slice(0, 52)} (копия)`);
     layer.canvas.getContext("2d")!.drawImage(source.canvas, 0, 0);
     layer.visible = source.visible;
     layer.opacity = source.opacity;
     this.layers.pop();
     this.layers.splice(this.layers.indexOf(source) + 1, 0, layer);
+  }
+  mergeDown(id: string) {
+    const index = this.layers.findIndex((layer) => layer.id === id);
+    const upper = this.layers[index];
+    const lower = this.layers[index - 1];
+    if (!upper?.visible || !lower?.visible)
+      throw new Error("Для объединения нужны два соседних видимых слоя.");
+    const canvas = document.createElement("canvas");
+    canvas.width = this.width;
+    canvas.height = this.height;
+    const ctx = canvas.getContext("2d")!;
+    ctx.globalAlpha = lower.opacity;
+    ctx.drawImage(lower.canvas, 0, 0);
+    ctx.globalAlpha = upper.opacity;
+    ctx.drawImage(upper.canvas, 0, 0);
+    this.layers.splice(index - 1, 2, { ...lower, canvas, opacity: 1 });
+    this.activeId = lower.id;
   }
   resize(width: number, height: number) {
     validateSize(width, height);
