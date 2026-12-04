@@ -933,6 +933,18 @@ footer [role="status"] {
 .comparison-frames li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .comparison-frames span { overflow-wrap: anywhere; }
 .comparison-thumb ~ .wide { margin-top: 12px; }
+.draft-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px clamp(12px, 3vw, 24px);
+  border-bottom: 1px solid var(--edge);
+  background: var(--selection);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.draft-banner > span { flex: 1 1 160px; }
 .stage-actions button:last-child, .app .more-button {
   min-width: 34px;
   min-height: 34px;

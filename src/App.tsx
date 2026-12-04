@@ -15,6 +15,7 @@ import { fillArea, paintShape, palettes, type Point, type Shape } from "./core/p
 import { openProject, saveProject } from "./core/project";
 import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
 import { captureFrame, comparisonCard, type ComparisonFrame } from "./core/comparison";
+import { useDraft } from "./useDraft";
 type Tool = "move" | "translate" | "brush" | "eraser" | "text" | "crop" | "selection" | "picker" | "fill" | Shape;
 const tools: { id: Tool; icon: string; name: string; key: string }[] = [
   { id: "move", icon: "↖", name: "Просмотр", key: "V" },
@@ -38,9 +39,10 @@ const staticEditor = location.protocol === "file:" || import.meta.env.VITE_STATI
 function readSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(settingsKey) ?? "{}");
-    return { theme: saved?.theme === "light" ? "light" : "dark", grid: saved?.grid === true, guides: saved?.guides === true };
+    return { theme: saved?.theme === "light" ? "light" : "dark", grid: saved?.grid === true,
+      guides: saved?.guides === true, autosave: saved?.autosave !== false };
   } catch {
-    return { theme: "dark", grid: false, guides: false };
+    return { theme: "dark", grid: false, guides: false, autosave: true };
   }
 }
 export default function App() {
@@ -66,7 +68,7 @@ export default function App() {
     [welcome, setWelcome] = useState(true),
     [message, setMessage] = useState("Готово к работе"),
     [busy, setBusy] = useState(false),
-    [modal, setModal] = useState<"new" | "resize" | "export" | "adjust" | "settings" | "save" | "transform" | "comparison" | null>(null),
+    [modal, setModal] = useState<"new" | "resize" | "export" | "adjust" | "settings" | "save" | "transform" | "comparison" | "draft" | null>(null),
     [transform, setTransform] = useState({ dx: 0, dy: 0, scale: 100, angle: 0 }),
     [before, setBefore] = useState<ComparisonFrame>(),
     [frames, setFrames] = useState<ComparisonFrame[]>([]),
@@ -87,6 +89,12 @@ export default function App() {
     [dimensions, setDimensions] = useState({ w: 1200, h: 800 }),
     [cropBox, setCropBox] = useState({ x: 0, y: 0, w: 1200, h: 800 });
   const [error, setError] = useState("");
+  const [draftRevision, setDraftRevision] = useState(0);
+  const drafts = useDraft(doc, title, draftRevision, settings.autosave);
+  const markDirty = () => {
+    edited.current = true;
+    setDraftRevision((current) => current + 1);
+  };
   const [menu, setMenu] = useState<MenuState | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
   const resetComparison = (current: EditorDocument) => {
@@ -116,7 +124,7 @@ export default function App() {
             4),
       ),
     );
-    edited.current = true;
+    markDirty();
     setWelcome(false);
     refresh();
     setMessage(label);
@@ -171,7 +179,7 @@ export default function App() {
       if (s) {
         doc.current!.restore(s);
         setCropBox({ x: 0, y: 0, w: s.width, h: s.height });
-        edited.current = true;
+        markDirty();
         refresh();
         setMessage("Действие отменено");
       }
@@ -182,7 +190,7 @@ export default function App() {
       if (s) {
         doc.current!.restore(s);
         setCropBox({ x: 0, y: 0, w: s.width, h: s.height });
-        edited.current = true;
+        markDirty();
         refresh();
         setMessage("Действие повторено");
       }
@@ -250,6 +258,7 @@ export default function App() {
         setZoom(0);
         setWelcome(false);
         edited.current = false;
+        setDraftRevision(0);
         refresh();
         setMessage("Проект открыт. Слои доступны для редактирования.");
         return;
@@ -286,6 +295,7 @@ export default function App() {
         setZoom(0);
         setWelcome(false);
         edited.current = false;
+        setDraftRevision(0);
         refresh();
         setMessage(`${file.type === "image/gif" ? "Первый кадр GIF открыт" : "Изображение открыто"}. Оригинал остаётся на вашем устройстве.`);
       } finally {
@@ -373,8 +383,34 @@ export default function App() {
       setZoom(0);
       setWelcome(false);
       edited.current = false;
+      setDraftRevision(0);
       refresh();
     });
+  const restoreDraft = async () => {
+    if (!drafts.draft || busy) return;
+    if (edited.current && !window.confirm("Заменить текущий холст сохранённым черновиком?")) return;
+    setError("");
+    setBusy(true);
+    try {
+      const saved = await openProject(new Blob([drafts.draft.project], { type: "application/json" }));
+      doc.current = saved.doc;
+      history.current.clear();
+      history.current.push(saved.doc.snapshot("Черновик восстановлен"));
+      setCropBox({ x: 0, y: 0, w: saved.doc.width, h: saved.doc.height });
+      setTitle(saved.title);
+      setZoom(0);
+      setWelcome(false);
+      resetComparison(saved.doc);
+      edited.current = true;
+      setDraftRevision(0);
+      drafts.dismiss();
+      refresh();
+      setMessage("Черновик восстановлен");
+      setModal(null);
+    } catch {
+      setError("Не удалось открыть черновик. Текущий холст доступен для редактирования.");
+    } finally { setBusy(false); }
+  };
   const point = (e: PE<HTMLCanvasElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     return {
@@ -709,6 +745,13 @@ export default function App() {
           <button className="settings-button" aria-label="Настройки" title="Настройки" onClick={() => setModal("settings")}>⚙</button>
         </div>
       </header>
+      {drafts.pending && drafts.draft && (
+        <div className="draft-banner" role="region" aria-label="Восстановление работы">
+          <span>Есть черновик <strong>{drafts.draft.title || "Без названия"}</strong></span>
+          <button disabled={busy} onClick={() => setModal("draft")}>Открыть черновик</button>
+          <button disabled={busy} onClick={drafts.dismiss}>Продолжить текущую работу</button>
+        </div>
+      )}
       <div className="options">
         <div>
           <span className="eyebrow">ИНСТРУМЕНТ</span>{" "}
@@ -1335,7 +1378,7 @@ export default function App() {
           <span key={message} className="status-message">{busy ? "◌" : "●"} {message}</span>
         </span>
         <span>
-          WebPhotoShoop <span className="muted">/ учебная версия</span>
+          {settings.autosave && drafts.status ? drafts.status : "WebPhotoShoop"}
         </span>
       </footer>
       <input
@@ -1387,6 +1430,8 @@ export default function App() {
                   ? "Трансформация слоя"
                 : modal === "comparison"
                   ? "Карточка «До / После»"
+                : modal === "draft"
+                  ? "Локальный черновик"
                 : modal === "export"
                   ? "Готово к публикации"
                   : "Свет и цвет"}
@@ -1396,7 +1441,29 @@ export default function App() {
                 {error}
               </p>
             )}
-            {modal === "transform" ? (
+            {modal === "draft" ? (
+              <>
+                <p>{drafts.draft?.title || "Без названия"}</p>
+                {drafts.draft && <p>Сохранён {new Intl.DateTimeFormat("ru", {
+                  dateStyle: "short", timeStyle: "short",
+                }).format(drafts.draft.updatedAt)}.</p>}
+                <p>Черновик хранится в текущем профиле браузера. Для переноса работы скачайте проект .wps.</p>
+                <button className="primary wide" disabled={!drafts.draft || busy}
+                  onClick={() => void restoreDraft()}>Восстановить черновик</button>
+                <div className="row"><button disabled={!drafts.draft || busy} onClick={async () => {
+                  if (!window.confirm("Удалить сохранённый черновик из этого браузера?")) return;
+                  setDraftRevision(0);
+                  setBusy(true);
+                  try {
+                    if (await drafts.remove()) {
+                      setMessage("Черновик удалён");
+                      setModal(null);
+                    } else setError("В другой вкладке появился новый черновик. Откройте его или подтвердите удаление снова.");
+                  } catch { setError("Не удалось удалить черновик."); }
+                  finally { setBusy(false); }
+                }}>Удалить черновик</button></div>
+              </>
+            ) : modal === "transform" ? (
               <>
                 <p>Поворот и масштабирование выполняются относительно центра холста. Пиксели, вышедшие за границы, обрезаются. Действие можно отменить.</p>
                 {([
@@ -1451,6 +1518,9 @@ export default function App() {
                   onChange={(e) => setSettings({ ...settings, grid: e.target.checked })} /> Сетка рабочей области</label>
                 <label className="inline-check"><input type="checkbox" checked={settings.guides}
                   onChange={(e) => setSettings({ ...settings, guides: e.target.checked })} /> Направляющие по центру холста</label>
+                <label className="inline-check"><input type="checkbox" checked={settings.autosave}
+                  onChange={(e) => setSettings({ ...settings, autosave: e.target.checked })} /> Автосохранение в этом браузере</label>
+                {drafts.draft && <p><button disabled={busy} onClick={() => setModal("draft")}>Открыть последний черновик</button></p>}
                 <button className="primary wide" onClick={() => setModal(null)}>Готово</button>
               </>
             ) : modal === "save" ? (
@@ -1459,7 +1529,7 @@ export default function App() {
                 <label>Название проекта
                   <input value={title} maxLength={100} onChange={(e) => {
                     setTitle(e.target.value);
-                    edited.current = true;
+                    markDirty();
                   }} />
                 </label>
                 <button className="primary wide" onClick={() => safe(() => {
@@ -1535,6 +1605,7 @@ export default function App() {
                       setWelcome(false);
                       setMessage("Холст создан");
                       edited.current = false;
+                      setDraftRevision(0);
                       refresh();
                       setModal(null);
                     })

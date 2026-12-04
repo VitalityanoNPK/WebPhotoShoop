@@ -58,7 +58,7 @@ export function parseProject(text: string): Project {
   return data;
 }
 
-export async function openProject(file: File) {
+export async function openProject(file: Blob) {
   if (file.size > MAX_PROJECT_BYTES) throw new Error("Проект превышает 100 МБ.");
   const project = parseProject(await file.text());
   const doc = new EditorDocument(project.width, project.height);
