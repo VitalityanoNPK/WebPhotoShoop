@@ -620,7 +620,8 @@ export default function App() {
           "button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)",
         ) ?? [],
       );
-    focusable()[0]?.focus();
+    const first = modal === "commands" ? panel?.querySelector("input") : focusable()[0];
+    first?.focus();
     const trap = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;
       const nodes = focusable(),
