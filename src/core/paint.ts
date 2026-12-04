@@ -12,6 +12,23 @@ export const palettes = {
 };
 
 export type Point = { x: number; y: number };
+export function extractColors(pixels: Uint8ClampedArray, limit = 6) {
+  const buckets = new Map<number, { count: number; r: number; g: number; b: number }>();
+  for (let i = 0; i < pixels.length; i += 4) {
+    if (pixels[i + 3] < 128) continue;
+    const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+    const key = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+    const bucket = buckets.get(key) ?? { count: 0, r: 0, g: 0, b: 0 };
+    bucket.count++;
+    bucket.r += r;
+    bucket.g += g;
+    bucket.b += b;
+    buckets.set(key, bucket);
+  }
+  return [...buckets.values()].sort((a, b) => b.count - a.count).slice(0, limit)
+    .map(({ count, r, g, b }) => "#" + [r, g, b].map((channel) =>
+      Math.round(channel / count).toString(16).padStart(2, "0")).join(""));
+}
 export type Shape = "line" | "rectangle" | "ellipse" | "gradient";
 
 export function paintShape(

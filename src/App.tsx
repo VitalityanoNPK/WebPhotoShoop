@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, PointerEvent as PE, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, PointerEvent as PE, type MouseEvent, type CSSProperties } from "react";
 import {
   EditorDocument,
   History,
@@ -11,7 +11,8 @@ import { adjustPixels, blurCanvas, sharpenPixels } from "./core/filters";
 import { applyPreset, presets } from "./core/presets";
 import { Account } from "./Account";
 import { encodeBmp } from "./core/exportFormats";
-import { fillArea, paintShape, palettes, type Point, type Shape } from "./core/paint";
+import { extractColors, fillArea, paintShape, palettes, type Point, type Shape } from "./core/paint";
+import { accentText, defaultStyle, normalizeStyle, parseStyle, stylePresets } from "./core/workspaceStyle";
 import { openProject, saveProject } from "./core/project";
 import { ContextMenu, type MenuItem, type MenuState } from "./ContextMenu";
 import { captureFrame, comparisonCard, type ComparisonFrame } from "./core/comparison";
@@ -39,10 +40,10 @@ const staticEditor = location.protocol === "file:" || import.meta.env.VITE_STATI
 function readSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(settingsKey) ?? "{}");
-    return { theme: saved?.theme === "light" ? "light" : "dark", grid: saved?.grid === true,
+    return { ...normalizeStyle(saved), grid: saved?.grid === true,
       guides: saved?.guides === true, autosave: saved?.autosave !== false };
   } catch {
-    return { theme: "dark", grid: false, guides: false, autosave: true };
+    return { ...defaultStyle, grid: false, guides: false, autosave: true };
   }
 }
 export default function App() {
@@ -57,7 +58,11 @@ export default function App() {
     [tool, setTool] = useState<Tool>("move"),
     [color, setColor] = useState("#c6fa68"),
     [secondary, setSecondary] = useState("#284e76"),
-    [palette, setPalette] = useState<keyof typeof palettes>("Масляная мастерская"),
+    [palette, setPalette] = useState<keyof typeof palettes | "Из изображения">("Масляная мастерская"),
+    [imagePalette, setImagePalette] = useState<string[]>([]),
+    [styleCode, setStyleCode] = useState(""),
+    [commandQuery, setCommandQuery] = useState(""),
+    [focusMode, setFocusMode] = useState(false),
     [brush, setBrush] = useState<"round" | "marker" | "pencil" | "glow">("round"),
     [solid, setSolid] = useState(false),
     [tolerance, setTolerance] = useState(24),
@@ -68,7 +73,7 @@ export default function App() {
     [welcome, setWelcome] = useState(true),
     [message, setMessage] = useState("Готово к работе"),
     [busy, setBusy] = useState(false),
-    [modal, setModal] = useState<"new" | "resize" | "export" | "adjust" | "settings" | "save" | "transform" | "comparison" | "draft" | null>(null),
+    [modal, setModal] = useState<"new" | "resize" | "export" | "adjust" | "settings" | "save" | "transform" | "comparison" | "draft" | "commands" | null>(null),
     [transform, setTransform] = useState({ dx: 0, dy: 0, scale: 100, angle: 0 }),
     [before, setBefore] = useState<ComparisonFrame>(),
     [frames, setFrames] = useState<ComparisonFrame[]>([]),
@@ -85,7 +90,7 @@ export default function App() {
     [contrast, setContrast] = useState(0),
     [saturation, setSaturation] = useState(100),
     [blurRadius, setBlurRadius] = useState(6),
-    [tab, setTab] = useState("layers"),
+    [tab, setTab] = useState<"layers" | "palette" | "effects" | "history">("layers"),
     [dimensions, setDimensions] = useState({ w: 1200, h: 800 }),
     [cropBox, setCropBox] = useState({ x: 0, y: 0, w: 1200, h: 800 });
   const [error, setError] = useState("");
@@ -218,6 +223,12 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && e.code === "KeyS") {
         e.preventDefault();
         setModal("save");
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.code === "KeyK") {
+        e.preventDefault();
+        setCommandQuery("");
+        setModal("commands");
         return;
       }
       if (e.ctrlKey || e.metaKey) return;
@@ -606,7 +617,7 @@ export default function App() {
     const focusable = () =>
       Array.from(
         panel?.querySelectorAll<HTMLElement>(
-          "button:not(:disabled),input:not(:disabled),select:not(:disabled)",
+          "button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)",
         ) ?? [],
       );
     focusable()[0]?.focus();
@@ -694,6 +705,10 @@ export default function App() {
   };
   const colorItems = (paint: string): MenuItem[] => [
     { label: "Сделать основной краской", run: () => setColor(paint) },
+    { label: "Сделать акцентом интерфейса", run: () => {
+      setSettings((current) => ({ ...current, accent: paint }));
+      setMessage("Акцент рабочего пространства обновлён");
+    } },
     { label: "Сделать цветом конца градиента", run: () => {
       setSecondary(paint);
       setTool("gradient");
@@ -708,8 +723,24 @@ export default function App() {
       }
     } },
   ];
+  const commandResults = [
+    { label: "Показать слои", run: () => { setTab("layers"); setFocusMode(false); } },
+    { label: "Открыть палитру", run: () => { setTab("palette"); setFocusMode(false); } },
+    { label: "Показать эффекты", run: () => { setTab("effects"); setFocusMode(false); } },
+    { label: "Показать историю", run: () => { setTab("history"); setFocusMode(false); } },
+    { label: "Настройки оформления", run: () => setModal("settings") },
+    { label: "Сохранить проект WPS", run: () => setModal("save") },
+    { label: "Карточка «До / После»", run: () => setModal("comparison") },
+    ...tools.map((entry) => ({ label: entry.name, run: () => setTool(entry.id) })),
+  ].filter((entry) => entry.label.toLocaleLowerCase("ru").includes(commandQuery.trim().toLocaleLowerCase("ru")));
+  const runCommand = (command: (typeof commandResults)[number]) => {
+    setModal(null);
+    command.run();
+  };
   return (
-    <div className="app" data-revision={revision} data-theme={settings.theme}>
+    <div className="app" data-revision={revision} data-theme={settings.theme}
+      data-surface={settings.surface} data-density={settings.density} data-motion={settings.motion}
+      data-focus={focusMode} style={{ "--accent": settings.accent, "--accent-ink": accentText(settings.accent) } as CSSProperties}>
       <header>
         <div className="brand" aria-label="WebPhotoShoop">
           <span className="brand-mark" aria-hidden="true">✦</span>
@@ -742,6 +773,8 @@ export default function App() {
           >
             Экспорт <span>↗</span>
           </button>
+          <button aria-label="Найти инструмент или команду" title="Найти инструмент или команду (Ctrl+K)" disabled={busy}
+            onClick={() => { setCommandQuery(""); setModal("commands"); }}>⌕</button>
           <button className="settings-button" aria-label="Настройки" title="Настройки" onClick={() => setModal("settings")}>⚙</button>
         </div>
       </header>
@@ -895,6 +928,7 @@ export default function App() {
               {title} <span className="muted">/ RGB · 8 бит</span>
             </span>
             <div className="stage-actions">
+              <button onClick={() => setFocusMode(!focusMode)} aria-pressed={focusMode}>{focusMode ? "Показать панели" : "Фокус"}</button>
               <button onClick={demo} disabled={busy}>Открыть демо ↗</button>
               <button aria-label="Действия с холстом" aria-haspopup="menu" disabled={busy}
                 onClick={(event) => showMenu(event, "Действия с холстом", canvasItems)}>⋯</button>
@@ -1022,8 +1056,14 @@ export default function App() {
             </label>
           </div>
         </main>
-        <aside>
-          <section className="properties palette-panel" aria-label="Художественная палитра">
+        <aside className="inspector">
+          <nav className="tabs inspector-tabs" aria-label="Панели редактора">
+            {([["layers","Слои"],["palette","Палитра"],["effects","Эффекты"],["history","История"]] as const).map(([id,label]) => (
+              <button key={id} type="button" aria-pressed={tab === id}
+                className={tab === id ? "selected" : ""} onClick={() => setTab(id)}>{label}</button>
+            ))}
+          </nav>
+          {tab === "palette" && <section className="properties palette-panel inspector-panel" aria-label="Художественная палитра">
             <div className="palette-heading">
               <h2>Палитра</h2>
               <label className="selected-paint">
@@ -1035,18 +1075,32 @@ export default function App() {
             </div>
             <select aria-label="Художественная палитра" value={palette} onChange={(e) => setPalette(e.target.value as typeof palette)}>
               {Object.keys(palettes).map((name) => <option key={name}>{name}</option>)}
+              {imagePalette.length > 0 && <option>Из изображения</option>}
             </select>
+            <button className="sample-palette" disabled={busy || !d} onClick={() => safe(() => {
+              const sample = document.createElement("canvas");
+              const ratio = Math.min(1, 96 / Math.max(d!.width, d!.height));
+              sample.width = Math.max(1, Math.round(d!.width * ratio));
+              sample.height = Math.max(1, Math.round(d!.height * ratio));
+              const ctx = sample.getContext("2d")!;
+              ctx.drawImage(canvas.current!, 0, 0, sample.width, sample.height);
+              const colors = extractColors(ctx.getImageData(0, 0, sample.width, sample.height).data);
+              if (!colors.length) throw new Error("На холсте нет видимых цветов.");
+              setImagePalette(colors);
+              setPalette("Из изображения");
+              setColor(colors[0]);
+              setMessage("Палитра собрана из видимого изображения");
+            })}>Палитра из изображения</button>
             <div className="swatches">
-              {palettes[palette].map((paint) => (
+              {(palette === "Из изображения" ? imagePalette : palettes[palette]).map((paint) => (
                 <button key={paint} style={{ backgroundColor: paint }} title={paint}
                   aria-label={`Выбрать краску ${paint}`} aria-pressed={paint === color}
                   onContextMenu={(event) => showMenu(event, "Действия с краской", colorItems(paint))}
                   onClick={() => setColor(paint)} />
               ))}
             </div>
-          </section>
-          <details className="properties effects-panel">
-            <summary>Фильтры и эффекты</summary>
+          </section>}
+          {tab === "effects" && <section className="properties effects-panel inspector-panel" aria-label="Фильтры и эффекты">
             <div className="details-body">
             <div className="preset-buttons">
               {presets.map((preset) => (
@@ -1143,23 +1197,9 @@ export default function App() {
               </button>
             </div>
             </div>
-          </details>
-          <div className="tabs">
-            <button
-              className={tab === "layers" ? "selected" : ""}
-              onClick={() => setTab("layers")}
-            >
-              Слои <small>{d?.layers.length ?? 1}</small>
-            </button>
-            <button
-              className={tab === "history" ? "selected" : ""}
-              onClick={() => setTab("history")}
-            >
-              История
-            </button>
-          </div>
-          {tab === "layers" ? (
-            <>
+          </section>}
+          {tab === "layers" && (
+            <section className="inspector-panel" aria-label="Слои документа">
               <div className="layer-list">
                 {d &&
                   [...d.layers].reverse().map((l) => (
@@ -1303,9 +1343,10 @@ export default function App() {
                   </button>
                 </div>
               </div>
-            </>
-          ) : (
-            <ol className="history-list">
+            </section>
+          )}
+          {tab === "history" && (
+            <ol className="history-list inspector-panel">
               {history.current.entries.map((s, i) => (
                 <li key={i}>
                   <span>↳</span>
@@ -1432,6 +1473,8 @@ export default function App() {
                   ? "Карточка «До / После»"
                 : modal === "draft"
                   ? "Локальный черновик"
+                : modal === "commands"
+                  ? "Поиск инструментов и команд"
                 : modal === "export"
                   ? "Готово к публикации"
                   : "Свет и цвет"}
@@ -1441,7 +1484,20 @@ export default function App() {
                 {error}
               </p>
             )}
-            {modal === "draft" ? (
+            {modal === "commands" ? (
+              <>
+                <label>Название инструмента или команды
+                  <input value={commandQuery} onChange={(event) => setCommandQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && commandResults[0]) runCommand(commandResults[0]);
+                    }} />
+                </label>
+                <div className="command-results">
+                  {commandResults.map((item) => <button key={item.label} onClick={() => runCommand(item)}>{item.label}</button>)}
+                  {commandResults.length === 0 && <p role="status">Ничего не найдено</p>}
+                </div>
+              </>
+            ) : modal === "draft" ? (
               <>
                 <p>{drafts.draft?.title || "Без названия"}</p>
                 {drafts.draft && <p>Сохранён {new Intl.DateTimeFormat("ru", {
@@ -1509,11 +1565,31 @@ export default function App() {
             ) : modal === "settings" ? (
               <>
                 <label>Оформление
-                  <select aria-label="Оформление" value={settings.theme} onChange={(e) => setSettings({ ...settings, theme: e.target.value })}>
+                  <select aria-label="Оформление" value={settings.theme} onChange={(e) => setSettings({ ...settings, theme: e.target.value as typeof settings.theme })}>
                     <option value="dark">Тёмное</option>
                     <option value="light">Светлое</option>
                   </select>
                 </label>
+                <div className="style-presets" aria-label="Готовые стили рабочего пространства">
+                  {Object.entries(stylePresets).map(([name, preset]) => (
+                    <button key={name} onClick={() => setSettings({ ...settings, ...preset })}>
+                      <span style={{ backgroundColor: preset.accent }} aria-hidden="true" />{name}
+                    </button>
+                  ))}
+                </div>
+                <div className="style-fields">
+                  <label>Акцент интерфейса<input type="color" value={settings.accent}
+                    onChange={(e) => setSettings({ ...settings, accent: e.target.value })} /></label>
+                  <label>Фон студии<select aria-label="Фон студии" value={settings.surface} onChange={(e) => setSettings({ ...settings, surface: e.target.value as typeof settings.surface })}>
+                    <option value="dusk">Сумерки</option><option value="lagoon">Лагуна</option>
+                    <option value="sand">Песок</option><option value="graphite">Графит</option>
+                  </select></label>
+                  <label>Плотность<select aria-label="Плотность" value={settings.density} onChange={(e) => setSettings({ ...settings, density: e.target.value as typeof settings.density })}>
+                    <option value="comfortable">Обычная</option><option value="compact">Компактная</option>
+                  </select></label>
+                </div>
+                <label className="inline-check"><input type="checkbox" checked={settings.motion}
+                  onChange={(e) => setSettings({ ...settings, motion: e.target.checked })} /> Анимации интерфейса</label>
                 <label className="inline-check"><input type="checkbox" checked={settings.grid}
                   onChange={(e) => setSettings({ ...settings, grid: e.target.checked })} /> Сетка рабочей области</label>
                 <label className="inline-check"><input type="checkbox" checked={settings.guides}
@@ -1521,6 +1597,21 @@ export default function App() {
                 <label className="inline-check"><input type="checkbox" checked={settings.autosave}
                   onChange={(e) => setSettings({ ...settings, autosave: e.target.checked })} /> Автосохранение в этом браузере</label>
                 {drafts.draft && <p><button disabled={busy} onClick={() => setModal("draft")}>Открыть последний черновик</button></p>}
+                <details className="style-transfer">
+                  <summary>Поделиться стилем</summary>
+                  <label>Код стиля<textarea value={styleCode} maxLength={2000}
+                    onChange={(e) => setStyleCode(e.target.value)} rows={4} /></label>
+                  <div className="row">
+                    <button onClick={() => {
+                      setError("");
+                      setStyleCode(JSON.stringify({ version: 1, ...normalizeStyle(settings) }, null, 2));
+                    }}>Получить код</button>
+                    <button onClick={() => safe(() => {
+                      setSettings({ ...settings, ...parseStyle(styleCode) });
+                      setError("");
+                    })}>Применить код</button>
+                  </div>
+                </details>
                 <button className="primary wide" onClick={() => setModal(null)}>Готово</button>
               </>
             ) : modal === "save" ? (

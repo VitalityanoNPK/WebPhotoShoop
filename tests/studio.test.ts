@@ -1,8 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fillArea } from "../src/core/paint";
+import { extractColors, fillArea } from "../src/core/paint";
+import { accentText, parseStyle, stylePresets } from "../src/core/workspaceStyle";
 import { parseProject } from "../src/core/project";
 import { comparisonCard } from "../src/core/comparison";
+
+test("Код оформления восстанавливает только поддерживаемые параметры", () => {
+  const preset = stylePresets["Морская студия"];
+  assert.deepEqual(parseStyle(JSON.stringify({version: 1, ...preset, autosave: false})), preset);
+  assert.throws(() => parseStyle(JSON.stringify({version: 1, ...preset, accent: "blue"})));
+  assert.equal(accentText("#FFFFFF"), "#000000");
+  assert.equal(accentText("#000000"), "#ffffff");
+});
+
+test("Палитра сортирует цвета по частоте и исключает прозрачные пиксели", () => {
+  const pixels = Uint8ClampedArray.from([
+    250, 12, 12, 255, 242, 10, 10, 255, 0, 40, 255, 255, 0, 255, 0, 0,
+  ]);
+  assert.deepEqual(extractColors(pixels), ["#f60b0b", "#0028ff"]);
+});
 
 test("Заливка не пересекает границу и учитывает прозрачность", () => {
   const source = [
